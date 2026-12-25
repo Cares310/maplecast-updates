@@ -1,7 +1,7 @@
 {
   "version": "1.1.2",
   "released_at": "2026-12-25",
-  "notes": "MapleCast Live Board v1.1.2: detección multiescala de muerte/revive y [Go Now] (OpenCV + respaldo IA), bloqueo anti-casteo en ciudad tras revivir, copiar/pegar Ctrl+V siempre primero, recarga de Familiares por temporizador horario persistente sin umbral, y reproducción de audio local en Probar voz.",
+  "notes": "MapleCast Live Board v1.1.2: auto-actualizador .exe corregido (espera real con ping, limpieza _MEIPASS2 y cierre inmediato), detección multiescala de muerte/revive y [Go Now] (OpenCV + respaldo IA), bloqueo anti-casteo en ciudad tras revivir, Ctrl+V siempre primero, recarga de Familiares por temporizador horario persistente sin umbral y reproducción de audio local en Probar voz.",
   "files": [
     "app_live_board.py",
     "vision_cv.py",
@@ -22,5 +22,5 @@
   ],
   "exe_file": "MapleCastLiveBoard.exe",
   "exe_url": "https://github.com/Cares310/maplecast-updates/releases/download/v1.1.2/MapleCastLiveBoard.exe",
-  "exe_sha256": "b7909dd30c42b15367537647e92170dc34114b0a0472288cb6d88859d7c63284"
+  "exe_sha256": "cf60a8ad454410b68e8dbf49f813700cedeac8f999c952a9b6fc51d19092df20"
 }

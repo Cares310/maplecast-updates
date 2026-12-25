@@ -4987,6 +4987,8 @@ class MapleCastLiveBoardApp:
             self.root.destroy()
         except Exception:
             pass
+        if exe_swap_script or getattr(sys, "frozen", False):
+            os._exit(0)
 
     def configure_update_source(self, on_saved=None):
         """Diálogo oscuro minimalista para configurar URL de GitHub Raw o carpeta compartida."""

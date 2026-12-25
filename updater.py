@@ -365,34 +365,47 @@ def apply_exe_update(app_dir, check_result, progress_cb=None, exe_path=None):
         bak_exe = target_exe + ".bak"
         bat_content = (
             "@echo off\r\n"
-            f"set PID={pid}\r\n"
+            f"set \"PID={pid}\"\r\n"
             "set /a TRIES=0\r\n"
             ":WAITLOOP\r\n"
             "tasklist /FI \"PID eq %PID%\" 2>NUL | find \"%PID%\" >NUL\r\n"
             "if not errorlevel 1 (\r\n"
             "  set /a TRIES+=1\r\n"
-            "  if %TRIES% GEQ 20 goto INIT_SWAP\r\n"
-            "  timeout /t 1 /nobreak >NUL\r\n"
+            "  if %TRIES% GEQ 25 goto INIT_SWAP\r\n"
+            "  ping -n 2 127.0.0.1 >NUL\r\n"
             "  goto WAITLOOP\r\n"
             ")\r\n"
             ":INIT_SWAP\r\n"
+            "REM Pausa extra para que el bootloader padre de PyInstaller libere el .exe\r\n"
+            "ping -n 2 127.0.0.1 >NUL\r\n"
             "set /a SWAP_TRIES=0\r\n"
             ":SWAP\r\n"
+            f"if exist \"{bak_exe}\" del /F /Q \"{bak_exe}\" >NUL 2>NUL\r\n"
             f"if exist \"{target_exe}\" move /Y \"{target_exe}\" \"{bak_exe}\" >NUL 2>NUL\r\n"
             f"move /Y \"{new_exe}\" \"{target_exe}\" >NUL 2>NUL\r\n"
             f"if exist \"{new_exe}\" (\r\n"
             "  set /a SWAP_TRIES+=1\r\n"
-            "  if %SWAP_TRIES% LSS 5 (\r\n"
-            "    timeout /t 1 /nobreak >NUL\r\n"
+            "  if %SWAP_TRIES% LSS 30 (\r\n"
+            "    ping -n 2 127.0.0.1 >NUL\r\n"
             "    goto SWAP\r\n"
             "  )\r\n"
             ")\r\n"
-            f"if exist \"{new_ver_path}\" move /Y \"{new_ver_path}\" \"{ver_dest}\" >NUL 2>NUL\r\n"
+            f"if not exist \"{new_exe}\" (\r\n"
+            f"  if exist \"{new_ver_path}\" move /Y \"{new_ver_path}\" \"{ver_dest}\" >NUL 2>NUL\r\n"
+            ")\r\n"
+            "set \"_MEIPASS2=\"\r\n"
+            "set \"_PYI_APPLICATION_HOME_DIR=\"\r\n"
+            "set \"_PYI_PARENT_PROCESS_LEVEL=\"\r\n"
+            f"cd /d \"{app_dir}\"\r\n"
             f"start \"\" \"{target_exe}\"\r\n"
             "del \"%~f0\"\r\n"
         )
-        with open(bat_path, "w", encoding="utf-8") as f:
-            f.write(bat_content)
+        try:
+            with open(bat_path, "w", encoding="mbcs", errors="strict") as f:
+                f.write(bat_content)
+        except Exception:
+            with open(bat_path, "w", encoding="utf-8") as f:
+                f.write(bat_content)
 
         check_result["_exe_swap_script"] = bat_path
         return (True, f"Ejecutable v{remote_ver} descargado y verificado. Listo para reiniciar.")
@@ -415,12 +428,23 @@ def apply_exe_update(app_dir, check_result, progress_cb=None, exe_path=None):
 
 
 def launch_exe_swap_script(bat_path):
-    """Lanza el script .bat temporal en proceso independiente para reemplazar el .exe."""
+    """Lanza el script .bat temporal en proceso independiente con entorno limpio de PyInstaller."""
     if not bat_path or not os.path.exists(bat_path):
         return False
     try:
-        cflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "DETACHED_PROCESS", 0)
-        subprocess.Popen(["cmd.exe", "/c", bat_path], creationflags=cflags, close_fds=True)
+        clean_env = dict(os.environ)
+        for k in ("_MEIPASS2", "_PYI_APPLICATION_HOME_DIR", "_PYI_PARENT_PROCESS_LEVEL"):
+            clean_env.pop(k, None)
+        cflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        subprocess.Popen(
+            ["cmd.exe", "/c", bat_path],
+            creationflags=cflags,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            env=clean_env,
+            close_fds=True,
+        )
         return True
     except Exception:
         return False
