@@ -268,7 +268,7 @@ LIVE_REFRESH_INTERVAL_SEC = 15.0
 # Datos de la web con más de 2 min sin actualizarse ya no se consideran "en vivo"
 BRIDGE_STALE_SEC = 120.0
 BRIDGE_CMD_TTL_SEC = 180.0
-APP_VERSION = "1.1.1"
+APP_VERSION = "1.1.2"
 REQUIRED_USERSCRIPT_MIN_VER = (5, 5)
 PRIORITY_WATCH_ROUNDS = 2
 MAX_CONSECUTIVE_ABORTED_ROUNDS = 3
@@ -2616,6 +2616,7 @@ class MapleCastLiveBoardApp:
         self.familiar_threshold_var = tk.StringVar(value="1500")
         self._familiar_threshold_cache = 1500
         self._last_familiar_recharge_ts = 0.0
+        self._familiar_defer_until = 0.0
 
         def _sync_fam_interval(*_):
             raw = (self.familiar_interval_var.get() or "60").strip().replace(",", ".")
@@ -2686,6 +2687,7 @@ class MapleCastLiveBoardApp:
         self.discord_alert_fsr_var.trace_add("write", lambda *_: setattr(self, "_discord_alert_fsr_cache", bool(self.discord_alert_fsr_var.get())))
         self._consecutive_stale_clipboard = 0
         self._prefer_direct_type_until = 0.0
+        self._revive_epoch = 0
         self._ai_supervisor = ai_supervisor.AISupervisor() if (AI_SUPERVISOR_OK and ai_supervisor is not None) else None
         self.ai_enabled_var = tk.BooleanVar(value=False)
         self._ai_enabled_cache = False
@@ -2763,6 +2765,7 @@ class MapleCastLiveBoardApp:
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
 
         self.cfg = self.load_config()
+        self._init_familiar_timer_from_config()
         self._sync_ai_supervisor_config()
         self.root.configure(bg=UI_THEMES[self._get_theme_name()]["BG"])
         self.setup_ui()
@@ -2927,6 +2930,7 @@ class MapleCastLiveBoardApp:
         self.cfg["auto_familiar_f7"] = bool(self.auto_familiar_var.get())
         self.cfg["familiar_interval_min"] = self.familiar_interval_var.get().strip() or "60"
         self.cfg["familiar_threshold"] = self.familiar_threshold_var.get().strip() or "1500"
+        self.cfg["last_familiar_recharge_ts"] = float(getattr(self, "_last_familiar_recharge_ts", 0.0) or 0.0)
         self.cfg["auto_fsr"] = bool(self.auto_fsr_var.get())
         self.cfg["confirm_frenzy"] = bool(self.confirm_frenzy_var.get())
         self.cfg["combat_jump_cc"] = bool(self.combat_jump_cc_var.get())
@@ -3802,13 +3806,7 @@ class MapleCastLiveBoardApp:
             insertbackground=TEXT, bd=0, relief="flat", justify="center",
             highlightbackground=INPUT_BD, highlightcolor=T["VIOLET_FG"], highlightthickness=1,
         ).pack(side="left", padx=5, ipady=2)
-        tk.Label(fam_row, text="m  si <", font=("Segoe UI", 8), fg=MUTED, bg=CARD).pack(side="left")
-        tk.Entry(
-            fam_row, textvariable=self.familiar_threshold_var, width=5,
-            font=("Segoe UI", 8, "bold"), bg=INPUT_BG, fg=TEXT,
-            insertbackground=TEXT, bd=0, relief="flat", justify="center",
-            highlightbackground=INPUT_BD, highlightcolor=T["VIOLET_FG"], highlightthickness=1,
-        ).pack(side="left", padx=5, ipady=2)
+        tk.Label(fam_row, text="min", font=("Segoe UI", 8), fg=MUTED, bg=CARD).pack(side="left")
 
         btn_fam_w, _ = self._make_btn(
             fam_row, "Recargar F7", self.trigger_manual_familiar_recharge,
@@ -4819,7 +4817,7 @@ class MapleCastLiveBoardApp:
         except Exception:
             return ("unknown", "")
 
-    def _handle_popup_with_ai(self, pil_img, ox=0, oy=0, context="guardian"):
+    def _handle_popup_with_ai(self, pil_img, ox=0, oy=0, context="guardian", target_label=""):
         """Clasifica un popup desconocido con IA. Ante anti-bot/DC/duda pausa y alerta sin pulsar nada."""
         if not self._ai_is_active() or pil_img is None:
             return "UNAVAILABLE"
@@ -4846,8 +4844,14 @@ class MapleCastLiveBoardApp:
                 )
                 return "DISCONNECT"
             if cat == "death":
-                self.revive_if_dead()
+                self.revive_if_dead(force_pos=res.get("dismiss_point"), force_revive=True)
                 return "DEAD"
+            if cat == "go_now" and conf >= 0.70:
+                self.click_go_now_if_present(
+                    target_label or self.current_map_label or "",
+                    force_pos=res.get("dismiss_point"),
+                )
+                return "GO_NOW"
             if cat == "harmless_notice" and conf >= 0.82:
                 pt = res.get("dismiss_point")
                 if act == "click_button" and pt is not None:
@@ -6420,17 +6424,25 @@ class MapleCastLiveBoardApp:
 
             metrics = getattr(self, "_metrics", None)
             if hasattr(self, "fam_state_pill"):
-                snap_g = metrics.last_familiar_gauge if metrics is not None else None
-                if snap_g is not None:
-                    above = snap_g >= int(getattr(self, "_familiar_threshold_cache", 1500))
+                if not getattr(self, "_auto_familiar_cache", False):
                     self.fam_state_pill.config(
-                        text=f"🐾 Fam: {snap_g}/2000",
-                        fg=T["EMERALD_FG"] if above else T["VIOLET_FG"],
-                        bg=T["EMERALD_BG"] if above else T["VIOLET_BG"],
-                        highlightbackground=T["EMERALD_BD"] if above else T["VIOLET_BD"],
+                        text="🐾 Fam: OFF",
+                        fg=T["IDLE_PILL_FG"], bg=T["CARD"], highlightbackground=T["BORDER"],
                     )
                 else:
-                    self.fam_state_pill.config(text="🐾 Fam: --", fg=T["IDLE_PILL_FG"], bg=T["CARD"], highlightbackground=T["BORDER"])
+                    rem_sec = self._get_familiar_remaining_seconds()
+                    if rem_sec <= 0.0:
+                        self.fam_state_pill.config(
+                            text="🐾 Fam: Ahora",
+                            fg=T["VIOLET_FG"], bg=T["VIOLET_BG"], highlightbackground=T["VIOLET_BD"],
+                        )
+                    else:
+                        import math as _math
+                        rem_min = max(1, int(_math.ceil(rem_sec / 60.0)))
+                        self.fam_state_pill.config(
+                            text=f"🐾 Fam: {rem_min}m",
+                            fg=T["EMERALD_FG"], bg=T["EMERALD_BG"], highlightbackground=T["EMERALD_BD"],
+                        )
             if hasattr(self, "streak_pill") and metrics is not None:
                 st = int(getattr(metrics, "current_clean_streak", 0) or 0)
                 if st >= 2:
@@ -7048,7 +7060,7 @@ class MapleCastLiveBoardApp:
                         if self._ai_is_active():
                             pil_bgr = Image.fromarray(bgr[:, :, ::-1])
                             ai_pop = self._handle_popup_with_ai(pil_bgr, ox, oy, context="guardian")
-                            if ai_pop in ("DISMISSED", "DEAD"):
+                            if ai_pop in ("DISMISSED", "DEAD", "GO_NOW"):
                                 self._guardian_popup_streak = 0
                                 return None
                             if ai_pop in ("ANTI_BOT", "DISCONNECT"):
@@ -7199,13 +7211,21 @@ class MapleCastLiveBoardApp:
 
         def _worker():
             try:
+                voice_name = self._voice_name_cache or "es-MX-DaliaNeural"
                 mp3 = voice_agent.synthesize_speech_mp3(
                     "Hola, soy el agente de voz de MapleCast Live Board. Todo funciona correctamente.",
-                    voice=self._voice_name_cache or "es-MX-DaliaNeural",
+                    voice=voice_name,
                 )
-                msg = f"✅ Voz OK ({len(mp3) // 1024} KB MP3) · {self._voice_name_cache}"
-                self._update_voice_status_label(msg, "#69F0AE")
-                self.set_status(f"🎙️ {msg}", "#69F0AE")
+                self._update_voice_status_label("🔊 Reproduciendo audio de prueba...", "#00E5FF")
+                ok_play, play_err = voice_agent.play_mp3_bytes_windows(mp3)
+                if ok_play:
+                    msg = f"✅ Voz OK y reproducida ({len(mp3) // 1024} KB MP3) · {voice_name}"
+                    self._update_voice_status_label(msg, "#69F0AE")
+                    self.set_status(f"🎙️ {msg}", "#69F0AE")
+                else:
+                    msg = f"⚠️ MP3 generado ({len(mp3) // 1024} KB), sin audio local: {play_err}"
+                    self._update_voice_status_label(msg, "#FBBF24")
+                    self.set_status(f"🎙️ {msg}", "#FBBF24")
             except Exception as ex:
                 msg = f"❌ Error TTS: {str(ex)[:120]}"
                 self._update_voice_status_label(msg, "#F87171")
@@ -8360,9 +8380,9 @@ class MapleCastLiveBoardApp:
         except Exception:
             return None
 
-    def click_go_now_if_present(self, display_name=""):
+    def click_go_now_if_present(self, display_name="", force_pos=None):
         """Si tras viajar aparece el widget con [Go Now], pulsa el botón verde y confirma el teleport."""
-        go_pos = self.check_go_now_button_on_screen()
+        go_pos = self.check_go_now_button_on_screen() or force_pos
         pre_conf = self.check_teleport_confirm_on_screen()
         if go_pos is None and pre_conf is None:
             return False
@@ -8488,35 +8508,57 @@ class MapleCastLiveBoardApp:
             self._park_mouse_away_from_channels()
         return True
 
-    def revive_if_dead(self):
+    def revive_if_dead(self, force_pos=None, force_revive=False):
         """Detecta si el personaje murió, pulsa Enter (y clic OK como respaldo) y espera el revive."""
-        ok_pos = self.check_death_dialog_on_screen()
-        if ok_pos is None:
+        detected_pos = self.check_death_dialog_on_screen()
+        from_ai = False
+        if detected_pos is not None:
+            ok_pos = detected_pos
+        elif force_pos is not None or force_revive:
+            ok_pos = force_pos
+            from_ai = True
+        else:
             return False
 
-        self.log_event("💀 Personaje muerto detectado -> pulsando Enter para revivir...")
+        if from_ai:
+            self.log_event("💀 Personaje muerto detectado (IA) -> reviviendo...")
+        else:
+            self.log_event("💀 Personaje muerto detectado -> pulsando Enter para revivir...")
         self.set_status("💀 Muerto -> reviviendo (Enter) para recastear el mismo mapa...", "#FF8A80")
         if getattr(self, "_metrics", None) is not None:
             self._metrics.record_incident("death")
 
-        pydirectinput.press("enter")
-        time.sleep(0.35)
-
-        for _ in range(2):
-            if self.stop_requested:
-                break
-            ok_pos = self.check_death_dialog_on_screen()
-            if ok_pos is None:
-                break
+        if from_ai and ok_pos is not None:
             pyautogui.click(ok_pos[0], ok_pos[1])
             time.sleep(0.10)
             pydirectinput.press("enter")
             time.sleep(0.35)
+        else:
+            pydirectinput.press("enter")
+            time.sleep(0.35)
+
+        for retry_idx in range(2):
+            if self.stop_requested:
+                break
+            re_pos = self.check_death_dialog_on_screen()
+            if re_pos is not None:
+                pyautogui.click(re_pos[0], re_pos[1])
+                time.sleep(0.10)
+                pydirectinput.press("enter")
+                time.sleep(0.35)
+            elif from_ai and retry_idx == 0 and force_pos is not None:
+                pyautogui.click(force_pos[0], force_pos[1])
+                time.sleep(0.10)
+                pydirectinput.press("enter")
+                time.sleep(0.35)
+            else:
+                break
 
         self.wait_for_screen_load(min_wait=0.70, max_wait=3.5, post_bright_wait=0.16, fast_channel=True)
         if self._is_world_map_search_open():
             pydirectinput.press("esc")
             time.sleep(0.15)
+        self._revive_epoch = int(getattr(self, "_revive_epoch", 0)) + 1
         self.current_map_key = "town"
         self.current_map_label = "Ciudad (Revive)"
         self.current_channel = None
@@ -8929,11 +8971,15 @@ class MapleCastLiveBoardApp:
                 pass
             return False
 
+        noted_stale_this_map = False
+
         def _note_stale_clipboard():
-            self._consecutive_stale_clipboard = int(getattr(self, "_consecutive_stale_clipboard", 0)) + 1
-            if self._consecutive_stale_clipboard >= 2 and time.time() >= getattr(self, "_prefer_direct_type_until", 0.0):
-                self._prefer_direct_type_until = time.time() + 600.0
-                self.log_event("⌨️ Portapapeles remoto inestable -> usando escritura directa temporalmente (10 min)")
+            nonlocal noted_stale_this_map
+            if not noted_stale_this_map:
+                noted_stale_this_map = True
+                self._consecutive_stale_clipboard = int(getattr(self, "_consecutive_stale_clipboard", 0)) + 1
+            # Mantener siempre Ctrl+V primero en cada mapa nuevo (sin bloquear 10 min en escritura directa)
+            self._prefer_direct_type_until = 0.0
 
         # Si viene de la app, copiar al portapapeles y rebotar foco para que Chrome Remote Desktop sincronice
         if not already_copied_in_remote:
@@ -8974,56 +9020,52 @@ class MapleCastLiveBoardApp:
             self.log_event(f"🛡️ World Map no se abrió para '{display_name}' -> abortando sin escribir en gameplay.")
             return False
 
-        # Modo adaptativo CRD: si el portapapeles remoto falló >= 2 veces seguidas, ir directo por teclado
-        compact_term = re.sub(r"\s+", "", str(effective_term or "")).lower()
-        safe_direct_ok = bool(compact_term) and (build_layout_safe_search_text(effective_term).lower() == compact_term)
-        prefer_direct = (time.time() < getattr(self, "_prefer_direct_type_until", 0.0)) and safe_direct_ok
-
+        # Intentar siempre primero el pegado rápido Ctrl+V; escritura directa solo como último recurso en este mapa
+        self._prefer_direct_type_until = 0.0
         found = False
         stale_detected = False
-        if prefer_direct and not self.stop_requested:
-            self._type_search_directinput(search_x, search_y, effective_term)
-            used_direct_type = True
-            found = self._wait_for_search_result_row(timeout=1.8)
-        else:
-            # Etapa 1: pegar con pydirectinput Ctrl+V usando el portapapeles ya sincronizado
-            self._clear_and_paste_search(search_x, search_y, text_to_copy=None)
-            # Si el banner dorado 'Burning Stage' tapa momentáneamente el 1.º resultado, esperar hasta 1.8s
-            found = self._wait_for_search_result_row(timeout=1.8)
+        # Etapa 1: pegar con pydirectinput Ctrl+V usando el portapapeles ya sincronizado
+        self._clear_and_paste_search(search_x, search_y, text_to_copy=None)
+        # Si el banner dorado 'Burning Stage' tapa momentáneamente el 1.º resultado, esperar hasta 1.8s
+        found = self._wait_for_search_result_row(timeout=1.8)
 
-            # Verificar rápidamente con OCR que Chrome Remote Desktop NO pegó el mapa anterior
+        # Verificar rápidamente con OCR que Chrome Remote Desktop NO pegó el mapa anterior
+        if found and getattr(self, "_verify_minimap_ocr_cache", True) and not self.stop_requested:
+            pasted_txt = self._read_search_input_text_fast(search_x, search_y)
+            if _is_stale_paste(pasted_txt, effective_term, display_name) and not _confirm_stale_with_result_row():
+                stale_detected = True
+                if _is_confirmed_other_map(pasted_txt, effective_term, display_name):
+                    _note_stale_clipboard()
+                if getattr(self, "_metrics", None) is not None:
+                    self._metrics.record_incident("stale_clipboard")
+                self.log_event(
+                    f"⚠️ Portapapeles remoto desfasado (pegó '{pasted_txt}' en vez de '{effective_term}') -> reintentando..."
+                )
+                found = False
+            else:
+                self._consecutive_stale_clipboard = 0
+
+        # Etapa 2: si no hubo resultado (o se detectó pegado viejo), volver a sincronizar portapapeles y reintentar Ctrl+V
+        if not found and not self.stop_requested:
+            self._prepare_clipboard_for_remote_paste(effective_term)
+            pyautogui.click(focus_x, focus_y)
+            time.sleep(0.35)
+            self._clear_and_paste_search(search_x, search_y, text_to_copy=None, thorough_clear=True)
+            found = self._wait_for_search_result_row(timeout=1.8)
             if found and getattr(self, "_verify_minimap_ocr_cache", True) and not self.stop_requested:
-                pasted_txt = self._read_search_input_text_fast(search_x, search_y)
-                if _is_stale_paste(pasted_txt, effective_term, display_name) and not _confirm_stale_with_result_row():
-                    stale_detected = True
-                    if _is_confirmed_other_map(pasted_txt, effective_term, display_name):
+                pasted_txt2 = self._read_search_input_text_fast(search_x, search_y)
+                if _is_stale_paste(pasted_txt2, effective_term, display_name) and not _confirm_stale_with_result_row():
+                    if _is_confirmed_other_map(pasted_txt2, effective_term, display_name):
                         _note_stale_clipboard()
                     if getattr(self, "_metrics", None) is not None:
                         self._metrics.record_incident("stale_clipboard")
                     self.log_event(
-                        f"⚠️ Portapapeles remoto desfasado (pegó '{pasted_txt}' en vez de '{effective_term}') -> reintentando..."
+                        f"⚠️ Portapapeles remoto sigue desfasado ('{pasted_txt2}') -> escribiendo '{effective_term}' por teclado directo..."
                     )
+                    stale_detected = True
                     found = False
-
-            # Etapa 2: si no hubo resultado (o se detectó pegado viejo), volver a sincronizar portapapeles y reintentar Ctrl+V
-            if not found and not self.stop_requested:
-                self._prepare_clipboard_for_remote_paste(effective_term)
-                pyautogui.click(focus_x, focus_y)
-                time.sleep(0.35)
-                self._clear_and_paste_search(search_x, search_y, text_to_copy=None, thorough_clear=True)
-                found = self._wait_for_search_result_row(timeout=1.8)
-                if found and getattr(self, "_verify_minimap_ocr_cache", True) and not self.stop_requested:
-                    pasted_txt2 = self._read_search_input_text_fast(search_x, search_y)
-                    if _is_stale_paste(pasted_txt2, effective_term, display_name) and not _confirm_stale_with_result_row():
-                        if _is_confirmed_other_map(pasted_txt2, effective_term, display_name):
-                            _note_stale_clipboard()
-                        if getattr(self, "_metrics", None) is not None:
-                            self._metrics.record_incident("stale_clipboard")
-                        self.log_event(
-                            f"⚠️ Portapapeles remoto sigue desfasado ('{pasted_txt2}') -> escribiendo '{effective_term}' por teclado directo..."
-                        )
-                        stale_detected = True
-                        found = False
+                else:
+                    self._consecutive_stale_clipboard = 0
 
         # Etapa 3: último recurso — escritura directa por teclado si ambos pegados fallaron o siguieron viejos
         if not found and not used_direct_type and not self.stop_requested:
@@ -9498,6 +9540,10 @@ class MapleCastLiveBoardApp:
         top = max(0, fy - 280)
         right = min(sw, max(fx + 420, sx + 180))
         bottom = min(sh, fy + 340)
+        ch1 = self.cfg.get("ch1_coords")
+        if ch1 and len(ch1) == 2:
+            left = max(0, min(left, int(ch1[0]) - 280))
+            top = max(0, min(top, int(ch1[1]) - 340))
         win_box = self._get_auto_game_window_box()
         if win_box is not None:
             left = min(left, win_box["left"])
@@ -9741,12 +9787,15 @@ class MapleCastLiveBoardApp:
                     self.log_event(f"📸 Diagnóstico OpenCV guardado: {os.path.basename(snap)}")
                 if self._ai_is_active():
                     ai_pop = self._handle_popup_with_ai(
-                        game_img, scan_box["left"], scan_box["top"], context=context,
+                        game_img, scan_box["left"], scan_box["top"],
+                        context=context, target_label=target_label,
                     )
                     if ai_pop == "DISMISSED":
                         return "CLEARED_POPUP"
                     if ai_pop == "DEAD":
                         return "DEAD"
+                    if ai_pop == "GO_NOW":
+                        return "RECOVERED_MAP"
                     if ai_pop in ("ANTI_BOT", "DISCONNECT", "PAUSE_HUMAN"):
                         return ai_pop
                 if pos is not None:
@@ -9759,6 +9808,20 @@ class MapleCastLiveBoardApp:
                 pydirectinput.press("esc")
                 time.sleep(0.18)
                 return "CLEARED_POPUP"
+
+            if state == "GAMEPLAY" and save_on_unknown and self._ai_is_active():
+                ai_pop = self._handle_popup_with_ai(
+                    game_img, scan_box["left"], scan_box["top"],
+                    context=context, target_label=target_label,
+                )
+                if ai_pop == "DEAD":
+                    return "DEAD"
+                if ai_pop == "GO_NOW":
+                    return "RECOVERED_MAP"
+                if ai_pop == "DISMISSED":
+                    return "CLEARED_POPUP"
+                if ai_pop in ("ANTI_BOT", "DISCONNECT"):
+                    return ai_pop
 
             if save_on_unknown:
                 snap = vision_cv.save_diagnostic_snapshot_cv(game_img, diag, f"{context}_fail", DEBUG_CV_DIR)
@@ -10093,14 +10156,21 @@ class MapleCastLiveBoardApp:
         strict_verify = bool(getattr(self, "_verify_channel_cache", False)) or bool(force_strict_verify)
         do_frenzy_confirm = bool(getattr(self, "_confirm_frenzy_cache", False)) or bool(force_frenzy_confirm)
         ch_t0 = time.time()
+        revive_epoch_start = int(getattr(self, "_revive_epoch", 0))
 
-        if self.revive_if_dead():
+        def _revived_or_in_town():
+            return (
+                getattr(self, "current_map_key", None) == "town"
+                or int(getattr(self, "_revive_epoch", 0)) != revive_epoch_start
+            )
+
+        if _revived_or_in_town() or self.revive_if_dead():
             return "DEAD"
 
         self.click_go_now_if_present(self.current_map_label or "")
         if self.stop_requested:
             return False
-        if self.revive_if_dead():
+        if _revived_or_in_town() or self.revive_if_dead():
             return "DEAD"
 
         verified_ok = False
@@ -10115,7 +10185,7 @@ class MapleCastLiveBoardApp:
                 else:
                     self.set_status(f"🛡️ Verificando en pantalla Ch {t_ch:02d}...", "#80DEEA")
                     actual_ch, dlg_open = self.verify_current_channel_on_screen(t_ch)
-                    if self.revive_if_dead():
+                    if _revived_or_in_town() or self.revive_if_dead():
                         return "DEAD"
                     if actual_ch == t_ch:
                         verified_ok = True
@@ -10219,13 +10289,13 @@ class MapleCastLiveBoardApp:
                     ok_load, saw_dark = self.wait_for_channel_transition(max_wait=3.6, post_bright_wait=0.11)
                     if not ok_load or self.stop_requested:
                         return False
-                    if self.revive_if_dead():
+                    if _revived_or_in_town() or self.revive_if_dead():
                         return "DEAD"
 
                     # Paso 5: verificación post-CC antes de castear
                     if strict_verify or not saw_dark:
                         actual_ch, dlg_open = self.verify_current_channel_on_screen(t_ch, force_reopen=True)
-                        if self.revive_if_dead():
+                        if _revived_or_in_town() or self.revive_if_dead():
                             return "DEAD"
                         if actual_ch == t_ch:
                             verified_ok = True
@@ -10234,7 +10304,7 @@ class MapleCastLiveBoardApp:
                             context="channel_retry", target_label=self.current_map_label or "",
                             save_on_unknown=(cc_attempt == 3),
                         )
-                        if diag_r == "DEAD":
+                        if diag_r == "DEAD" or _revived_or_in_town():
                             return "DEAD"
                         last_seen_ch = actual_ch
                         self.log_event(
@@ -10268,14 +10338,22 @@ class MapleCastLiveBoardApp:
             self.set_status(f"❌ No verificado Ch {t_ch:02d} (en Ch {last_seen_ch or '?'}).", "#F8312F")
             return False
 
-        if self.revive_if_dead():
+        if _revived_or_in_town() or self.revive_if_dead():
+            self.log_event(f"🛡️ Revive/ciudad detectado antes de castear '{self.current_map_label}' -> volviendo al mapa...")
             return "DEAD"
 
         # Guardia final de minimapa: nunca castear Frenzy Totem en ciudad si revivió en silencio
-        if self.current_map_key and self.current_map_key != "town" and self._map_brain.count() > 0:
-            cur_feat = self._capture_minimap_features()
-            ident = self._map_brain.identify(cur_feat, min_score=0.72) if cur_feat is not None else None
-            if ident is not None and ident["key"] == "town":
+        town_name_cfg = str(self.cfg.get("town_name") or "").strip()
+        if (self._map_brain.count() > 0 or town_name_cfg) and CV_VISION and vision_cv is not None:
+            cur_feat, cur_mm_txt = self._capture_minimap_state()
+            ident = self._map_brain.identify(cur_feat, min_score=0.72) if (cur_feat is not None and self._map_brain.count() > 0) else None
+            ocr_is_town = False
+            if town_name_cfg and cur_mm_txt:
+                t_norm = re.sub(r"[^a-z0-9]", "", town_name_cfg.lower())
+                m_norm = re.sub(r"[^a-z0-9]", "", cur_mm_txt.lower())
+                if len(t_norm) >= 4 and t_norm in m_norm:
+                    ocr_is_town = True
+            if (ident is not None and ident["key"] == "town") or ocr_is_town:
                 self.log_event(f"🛡️ Detectada ciudad en minimapa antes de castear '{self.current_map_label}' -> volviendo al mapa...")
                 self.current_map_key = "town"
                 self.current_map_label = "Ciudad (Town)"
@@ -10286,7 +10364,7 @@ class MapleCastLiveBoardApp:
         if self.dismiss_escape_menu_if_open(context="pre_cast") and not self.stop_requested:
             self.log_event(f"🛡️ Menú Escape cerrado antes de castear Ch {t_ch:02d} -> verificando canal y continuando casteo...")
             actual_ch, _dlg = self.verify_current_channel_on_screen(t_ch)
-            if self.revive_if_dead():
+            if _revived_or_in_town() or self.revive_if_dead():
                 return "DEAD"
             if actual_ch is not None and actual_ch != t_ch:
                 self.log_event(
@@ -10314,7 +10392,9 @@ class MapleCastLiveBoardApp:
             try:
                 post_cast_img, _, _ = self._grab_full_screen_for_cv()
                 if vision_cv.compute_gameplay_activity_diff_cv(pre_cast_img, post_cast_img) < 1.2:
-                    if not self.revive_if_dead() and not self.dismiss_escape_menu_if_open(context="frenzy_confirm"):
+                    if _revived_or_in_town() or self.revive_if_dead():
+                        return "DEAD"
+                    if not self.dismiss_escape_menu_if_open(context="frenzy_confirm"):
                         self.log_event(f"🔁 Sin animación tras {frenzy_lbl} en Ch {t_ch:02d} -> recasteando Frenzy...")
                         pydirectinput.keyDown(frenzy_k)
                         time.sleep(0.08)
@@ -10329,7 +10409,7 @@ class MapleCastLiveBoardApp:
         # Guardia post-casteo: si Menú Escape apareció y absorbió Frenzy, cerrarlo y recastear
         if not self.stop_requested and self.dismiss_escape_menu_if_open(context="post_cast"):
             self.log_event(f"🛡️ Menú Escape interfirió al castear '{self.current_map_label}' (Ch {t_ch:02d}) -> recasteando ahora...")
-            if self.revive_if_dead():
+            if _revived_or_in_town() or self.revive_if_dead():
                 return "DEAD"
             self.set_status(f"🔁 Recasteando Ch {t_ch:02d} tras cerrar Menú Escape...", "#FFD54F")
             time.sleep(0.10)
@@ -10339,7 +10419,7 @@ class MapleCastLiveBoardApp:
             time.sleep(0.28)
 
         # Comprobar si murió justo antes o durante el casteo para recastear este mismo mapa/canal
-        if self.revive_if_dead():
+        if _revived_or_in_town() or self.revive_if_dead():
             return "DEAD"
 
         self.current_channel = t_ch
@@ -10397,7 +10477,7 @@ class MapleCastLiveBoardApp:
         return False
 
     # ------------------------------------------------------------------
-    # Recarga Automática de Familiares (F7 cada hora -> meta 2000)
+    # Recarga Automática de Familiares (solo temporizador horario persistente)
     # ------------------------------------------------------------------
     def _get_familiar_interval_seconds(self):
         try:
@@ -10406,13 +10486,66 @@ class MapleCastLiveBoardApp:
         except Exception:
             return 3600.0
 
+    def _get_familiar_remaining_seconds(self, now=None):
+        last_ts = float(getattr(self, "_last_familiar_recharge_ts", 0.0) or 0.0)
+        if last_ts <= 0.0:
+            return 0.0
+        now_t = time.time() if now is None else float(now)
+        return max(0.0, self._get_familiar_interval_seconds() - (now_t - last_ts))
+
+    def _persist_familiar_recharge_ts(self, ts=None):
+        ts_val = time.time() if ts is None else float(ts)
+        self._last_familiar_recharge_ts = ts_val
+        self._familiar_defer_until = 0.0
+        if not isinstance(getattr(self, "cfg", None), dict):
+            self.cfg = {}
+        self.cfg["last_familiar_recharge_ts"] = ts_val
+        try:
+            self.save_config()
+        except Exception:
+            pass
+
+    def _init_familiar_timer_from_config(self, now=None):
+        """Restaura el temporizador de Familiares si la app se cerró/reinició recientemente; si no, inicia desde ahora."""
+        now_t = time.time() if now is None else float(now)
+        interval = self._get_familiar_interval_seconds()
+        cfg = getattr(self, "cfg", None) or {}
+        try:
+            saved_ts = float(cfg.get("last_familiar_recharge_ts") or 0.0)
+        except Exception:
+            saved_ts = 0.0
+
+        if 0.0 < saved_ts <= now_t + 60.0:
+            elapsed = now_t - saved_ts
+            if elapsed < interval:
+                self._last_familiar_recharge_ts = saved_ts
+                self._familiar_defer_until = 0.0
+                rem_min = max(1, int(round((interval - elapsed) / 60.0)))
+                next_hhmm = time.strftime("%H:%M", time.localtime(saved_ts + interval))
+                self.log_event(f"🐾 Temporizador Familiares restaurado: próxima recarga en {rem_min}m ({next_hhmm}).")
+                return
+            if elapsed < interval * 2.0:
+                self._last_familiar_recharge_ts = saved_ts
+                self._familiar_defer_until = 0.0
+                self.log_event("🐾 Temporizador Familiares restaurado: recarga pendiente por iniciar en cuanto sea posible.")
+                return
+
+        self._persist_familiar_recharge_ts(now_t)
+        next_min = max(1, int(round(interval / 60.0)))
+        next_hhmm = time.strftime("%H:%M", time.localtime(now_t + interval))
+        self.log_event(f"🐾 Temporizador Familiares iniciado desde ahora: próxima recarga en {next_min}m ({next_hhmm}).")
+
     def _is_familiar_recharge_due(self):
         if not getattr(self, "_auto_familiar_cache", False):
             return False
-        last_ts = getattr(self, "_last_familiar_recharge_ts", 0.0)
-        if last_ts == 0.0:
-            return True
-        return (time.time() - last_ts) >= self._get_familiar_interval_seconds()
+        now_t = time.time()
+        if now_t < float(getattr(self, "_familiar_defer_until", 0.0) or 0.0):
+            return False
+        last_ts = float(getattr(self, "_last_familiar_recharge_ts", 0.0) or 0.0)
+        if last_ts <= 0.0:
+            self._persist_familiar_recharge_ts(now_t)
+            return False
+        return (now_t - last_ts) >= self._get_familiar_interval_seconds()
 
     def _locate_familiar_icon_live(self):
         if not CV_VISION or vision_cv is None:
@@ -10541,12 +10674,13 @@ class MapleCastLiveBoardApp:
             return (None, raw_txt, tip_img)
 
     def recharge_familiars_f7(self, reason="auto"):
-        """Busca el ícono de Familiar arriba a la derecha, lee su número real vía tooltip y solo pulsa F7 si < umbral (1500)."""
+        """Recarga Familiares por temporizador horario (siempre pulsa F7, sin regla de umbral ni lectura de tooltip).
+        Conserva la protección anti-apagado de F8: solo pulsa F8 si el ícono NO está activo tras doble verificación."""
         if self.stop_requested:
             return False
 
-        threshold = int(getattr(self, "_familiar_threshold_cache", 1500))
-        next_min = int(round(self._get_familiar_interval_seconds() / 60.0))
+        interval_sec = self._get_familiar_interval_seconds()
+        next_min = max(1, int(round(interval_sec / 60.0)))
 
         self.dismiss_escape_menu_if_open(context="familiar_f7")
         if self._is_world_map_search_open():
@@ -10555,7 +10689,28 @@ class MapleCastLiveBoardApp:
         if self.detect_active_channel_in_grid() is not None:
             self._close_channel_dialog_clean()
         if self.revive_if_dead():
-            self.log_event("💀 Revivió antes de comprobar Familiares (F7).")
+            self.log_event("💀 Revivió antes de recargar Familiares (F7).")
+
+        # Verificar visibilidad del juego antes de pulsar nada
+        game_visible = True
+        if CV_VISION and vision_cv is not None:
+            try:
+                full_img, fx0, fy0 = self._grab_full_screen_for_cv()
+                excl = self._get_own_window_rects(fx0, fy0)
+                bgr = vision_cv._mask_excluded_rects(vision_cv.to_bgr(full_img), excl)
+                game_visible = (
+                    vision_cv.detect_game_viewport_cv(bgr) is not None
+                    or vision_cv.detect_maple_titlebar_cv(bgr) is not None
+                )
+            except Exception:
+                game_visible = True
+        if not game_visible:
+            msg = "🐾 Juego no visible en pantalla -> recarga Familiares diferida 5m."
+            self.log_event(msg)
+            self.set_status(msg, "#FBBF24")
+            if reason == "auto":
+                self._familiar_defer_until = time.time() + 300.0
+            return False
 
         fx, fy = self._get_safe_game_focus_coords()
         pyautogui.click(fx, fy)
@@ -10572,197 +10727,41 @@ class MapleCastLiveBoardApp:
             time.sleep(0.22)
             fam = self._locate_familiar_icon_live()
 
-        # Caso 1: Ícono rosado NO visible arriba a la derecha -> comprobar si el juego está visible, intentar activar (F8) o recargar+activar (F7 x2 -> F8)
-        if fam is None:
-            game_visible = True
-            if CV_VISION and vision_cv is not None:
-                try:
-                    full_img, fx0, fy0 = self._grab_full_screen_for_cv()
-                    excl = self._get_own_window_rects(fx0, fy0)
-                    bgr = vision_cv._mask_excluded_rects(vision_cv.to_bgr(full_img), excl)
-                    game_visible = (
-                        vision_cv.detect_game_viewport_cv(bgr) is not None
-                        or vision_cv.detect_maple_titlebar_cv(bgr) is not None
-                    )
-                except Exception:
-                    game_visible = True
-            if not game_visible:
-                msg = "🐾 Juego no visible en pantalla -> sin activar/recargar Familiares (reintento en 5m)."
-                self.log_event(msg)
-                self.set_status(msg, "#FBBF24")
-                if reason == "auto":
-                    self._last_familiar_recharge_ts = time.time() - self._get_familiar_interval_seconds() + 300.0
-                return False
+        # Siempre pulsar F7 para recargar (sin leer tooltip ni comprobar umbral)
+        self.set_status(f"🐾 Recargando Familiares ({fam_lbl})...", "#E879F9")
+        pyautogui.click(fx, fy)
+        time.sleep(0.08)
+        pydirectinput.press(fam_k)
+        time.sleep(0.55)
+        if self.stop_requested:
+            return False
 
+        # Protección anti-apagado: solo pulsar F8 si NO estaba activo el ícono tras doble verificación
+        summon_note = ""
+        if fam is None:
             self.set_status(f"🐾 Activando Familiares ({summon_lbl})...", "#E879F9")
-            pyautogui.click(fx, fy)
-            time.sleep(0.08)
             pydirectinput.press(summon_k)
             time.sleep(0.90)
-            fam = self._locate_familiar_icon_live()
-            if fam is not None:
-                self.log_event(f"🐾 Familiares activados con {summon_lbl} (ícono confirmado arriba a la derecha).")
-            else:
-                if self.stop_requested:
-                    return False
-                self.set_status(f"🐾 Familiares en 0 -> recargando ({fam_lbl} x2) y activando ({summon_lbl})...", "#E879F9")
-                pyautogui.click(fx, fy)
-                time.sleep(0.08)
-                pydirectinput.press(fam_k)
-                time.sleep(0.55)
-                if self.stop_requested:
-                    return False
+            fam_check = self._locate_familiar_icon_live()
+            if fam_check is None and not self.stop_requested:
+                # Si estaban en 0, recargar una segunda vez con F7 y activar con F8
                 pydirectinput.press(fam_k)
                 time.sleep(0.55)
                 if self.stop_requested:
                     return False
                 pydirectinput.press(summon_k)
-                time.sleep(0.95)
-                fam = self._locate_familiar_icon_live()
-                if fam is not None:
-                    self._last_familiar_recharge_ts = time.time()
-                    if getattr(self, "_metrics", None) is not None:
-                        self._metrics.record_familiar(gauge_val=2000, recharged=True)
-                    msg = f"🐾 Familiares en 0 -> recargados con {fam_lbl} (2x) y activados con {summon_lbl} (confirmado arriba a la derecha)."
-                    self.log_event(msg + (f" [{reason}]" if reason != "auto" else ""))
-                    self.set_status(msg, "#E879F9")
-                    return True
-                msg = f"⚠️ No apareció el ícono de Familiar tras {fam_lbl} + {summon_lbl} -> reintento en 5m."
-                self.log_event(msg)
-                self.set_status(msg, "#FBBF24")
-                if reason == "auto":
-                    self._last_familiar_recharge_ts = time.time() - self._get_familiar_interval_seconds() + 300.0
-                return False
-
-        # Caso 2: Ícono rosado encontrado -> intentar tooltip; si no trae número (GMS estándar), usar estimador visual de dígitos
-        gauge_val, raw_txt, tip_img = self._read_familiar_gauge_via_tooltip(fam["box"])
-        if gauge_val is None and not self.stop_requested:
-            raw_low = (raw_txt or "").lower()
-            if "summon familiar" not in raw_low and "harnesses" not in raw_low and "roro" not in raw_low:
-                gauge_val, raw_txt, tip_img = self._read_familiar_gauge_via_tooltip(fam["box"])
-
-        if gauge_val is None:
-            est = str(fam.get("digit_count_est") or "unknown")
-            span = float(fam.get("blk_span", 1.0) or 0.0)
-            if est == "low":
-                self.log_event(f"🐾 Familiares bajos (< 1000 en ícono, span={span:.2f}) -> pulsando {fam_lbl} para recargar...")
-                self.set_status(f"🐾 Familiares bajos (<1000) -> recargando con {fam_lbl}...", "#E879F9")
-                pyautogui.click(fx, fy)
-                time.sleep(0.08)
-                pulses = 0
-                prev_patch = fam.get("digits_patch")
-                for pulse in (1, 2):
-                    if self.stop_requested:
-                        return False
-                    pydirectinput.press(fam_k)
-                    pulses += 1
-                    time.sleep(0.60)
-                    fam2 = self._locate_familiar_icon_live()
-                    if fam2 is None:
-                        break
-                    span2 = float(fam2.get("blk_span", 0.0) or 0.0)
-                    diff = vision_cv.compute_familiar_digits_diff_cv(prev_patch, fam2.get("digits_patch")) if (CV_VISION and vision_cv is not None and prev_patch is not None) else 0.0
-                    if fam2.get("digit_count_est") == "4digits" and span2 >= 0.90:
-                        break
-                    if pulse == 1 and diff >= 4.5 and fam2.get("digit_count_est") == "4digits":
-                        break
-                    prev_patch = fam2.get("digits_patch")
-                self._last_familiar_recharge_ts = time.time()
-                if getattr(self, "_metrics", None) is not None:
-                    self._metrics.record_familiar(gauge_val=2000, recharged=True)
-                msg = f"🐾 Familiares bajos (< 1000 en ícono, span={span:.2f}) -> recargados con {fam_lbl} ({pulses}x) · próxima en {next_min}m"
-                self.log_event(msg + (f" [{reason}]" if reason != "auto" else ""))
-                self.set_status(msg, "#E879F9")
-                return True
-
-            if est == "4digits":
-                if getattr(self, "_metrics", None) is not None:
-                    self._metrics.record_familiar(gauge_val=None, recharged=False)
-                if threshold <= 1000:
-                    self._last_familiar_recharge_ts = time.time()
-                    msg = f"🐾 Familiares activos (>= 1000 en ícono, span={span:.2f}) -> sin {fam_lbl} · próxima en {next_min}m"
-                    self.log_event(msg + (f" [{reason}]" if reason != "auto" else ""))
-                    self.set_status(msg, "#34D399")
-                else:
-                    if reason == "auto":
-                        self._last_familiar_recharge_ts = time.time() - self._get_familiar_interval_seconds() + 900.0
-                    msg = f"🐾 Familiares activos en 4 dígitos (>= 1000, span={span:.2f}) -> sin {fam_lbl} por ahora (revisión en 15m)."
-                    self.log_event(msg + (f" [{reason}]" if reason != "auto" else ""))
-                    self.set_status(msg, "#34D399")
-                return True
-
-            try:
-                if tip_img is not None:
-                    os.makedirs(DEBUG_CV_DIR, exist_ok=True)
-                    tip_img.convert("RGB").save(os.path.join(DEBUG_CV_DIR, "familiar_tooltip_fail.jpg"), quality=88)
-            except Exception:
-                pass
-            msg = f"⚠️ No se pudo leer el número de Familiares (< {threshold}) -> sin {fam_lbl}, reintento en 5m."
-            self.log_event(msg + (f" [ocr={raw_txt[:60]!r}]" if raw_txt else ""))
-            self.set_status(msg, "#FBBF24")
-            if reason == "auto":
-                self._last_familiar_recharge_ts = time.time() - self._get_familiar_interval_seconds() + 300.0
-            return False
-
-        if gauge_val >= threshold:
-            self._last_familiar_recharge_ts = time.time()
-            if getattr(self, "_metrics", None) is not None:
-                self._metrics.record_familiar(gauge_val=gauge_val, recharged=False)
-            msg = f"🐾 Familiares en {gauge_val}/2000 (>= {threshold}) -> sin {fam_lbl} · próxima revisión en {next_min}m"
-            self.log_event(msg + (f" [{reason}]" if reason != "auto" else ""))
-            self.set_status(msg, "#34D399")
-            return True
-
-        # Caso B: gauge_val < threshold -> recargar con tecla Familiar (+1000 por esencia, máx 2 pulsos necesarios)
-        self.log_event(f"🐾 Familiares en {gauge_val}/2000 (< {threshold}) -> pulsando {fam_lbl} para recargar a 2000...")
-        self.set_status(f"🐾 Familiares {gauge_val} (< {threshold}) -> recargando con {fam_lbl}...", "#E879F9")
-        pyautogui.click(fx, fy)
-        time.sleep(0.08)
-
-        max_pulses = 1 if gauge_val >= 1000 else 2
-        pulses = 0
-        changed_any = False
-        prev_patch = fam.get("digits_patch")
-        for pulse in range(1, max_pulses + 1):
-            if self.stop_requested:
-                return False
-            pydirectinput.press(fam_k)
-            pulses += 1
-            time.sleep(0.60)
-            fam2 = self._locate_familiar_icon_live()
-            if fam2 is None or prev_patch is None:
-                break
-            diff = vision_cv.compute_familiar_digits_diff_cv(prev_patch, fam2.get("digits_patch"))
-            if diff >= 4.5:
-                changed_any = True
-                prev_patch = fam2.get("digits_patch")
-            elif pulse == 1 and not changed_any:
-                pyautogui.click(fx, fy)
-                time.sleep(0.10)
-                continue
+                time.sleep(0.90)
+                summon_note = f" + {fam_lbl}/{summon_lbl}"
             else:
-                break
+                summon_note = f" + {summon_lbl}"
 
-        # Re-leer el tooltip para confirmar el nuevo valor real
-        after_val = None
-        if not self.stop_requested:
-            fam_after = self._locate_familiar_icon_live() or fam
-            after_val, _, _ = self._read_familiar_gauge_via_tooltip(fam_after["box"])
-
-        self._last_familiar_recharge_ts = time.time()
-        if not changed_any and (after_val is None or after_val <= gauge_val):
-            final_val = after_val if after_val is not None else gauge_val
-            if getattr(self, "_metrics", None) is not None:
-                self._metrics.record_familiar(gauge_val=final_val, recharged=False)
-            msg = f"⚠️ F7 no aumentó los Familiares (sigues en {final_val}/2000 — ¿sin Familiar Essence?)"
-            self.log_event(msg + (f" [{reason}]" if reason != "auto" else ""))
-            self.set_status(msg, "#FBBF24")
-            return False
-
-        final_val = after_val if after_val is not None else (2000 if changed_any else gauge_val)
+        now_done = time.time()
+        self._persist_familiar_recharge_ts(now_done)
         if getattr(self, "_metrics", None) is not None:
-            self._metrics.record_familiar(gauge_val=final_val, recharged=True)
-        msg = f"🐾 Familiares recargados con F7 ({gauge_val} ➔ {final_val} · {pulses}x) · próxima en {next_min}m"
+            self._metrics.record_familiar(gauge_val=2000, recharged=True)
+
+        next_hhmm = time.strftime("%H:%M", time.localtime(now_done + interval_sec))
+        msg = f"🐾 Familiares recargados con {fam_lbl}{summon_note} · próxima en {next_min}m ({next_hhmm})"
         self.log_event(msg + (f" [{reason}]" if reason != "auto" else ""))
         self.set_status(msg, "#E879F9")
         return True

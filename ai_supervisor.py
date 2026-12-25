@@ -697,7 +697,8 @@ class AISupervisor:
             "Clasifícalo en UNA categoría exacta:\n"
             "- 'anti_bot': CAPTCHA, Lie Detector, Violetta, verificación humana o prueba GM/macro.\n"
             "- 'disconnect': desconexión del servidor, mantenimiento, crash, error de red.\n"
-            "- 'death': personaje muerto / aviso para revivir.\n"
+            "- 'death': personaje muerto / aviso azul-cian para revivir (\"Click OK or use the Interact/Harvest key to revive\"). Devuelve dismiss_point [x,y] del botón verde/amarillo OK.\n"
+            "- 'go_now': panel flotante de ruta/navegación con botón verde [Go Now] / [Stop Route]. Devuelve dismiss_point [x,y] del botón [Go Now].\n"
             "- 'harmless_notice': aviso informativo inofensivo (evento, noticia, chat, parche, logro, tienda cerrada).\n"
             "- 'unknown': no estás completamente seguro.\n"
             "Si es 'harmless_notice', puedes proponer action 'dismiss_esc' o 'click_button' con dismiss_point [x,y] en [0..1000].\n"
@@ -739,13 +740,24 @@ class AISupervisor:
                 "reason": reason or "disconnect_detected",
             }
         if cat == "death":
+            pt = _norm_pt_to_px(obj.get("dismiss_point"), ow, oh, orig_offset)
             return {
                 "anti_bot": False,
                 "category": "death",
                 "action": "revive",
-                "dismiss_point": None,
+                "dismiss_point": pt,
                 "confidence": conf,
                 "reason": reason or "death_detected",
+            }
+        if cat == "go_now" and conf >= 0.70:
+            pt = _norm_pt_to_px(obj.get("dismiss_point"), ow, oh, orig_offset)
+            return {
+                "anti_bot": False,
+                "category": "go_now",
+                "action": "click_go_now",
+                "dismiss_point": pt,
+                "confidence": conf,
+                "reason": reason or "go_now_detected",
             }
         if cat == "harmless_notice" and conf >= 0.80:
             pt = _norm_pt_to_px(obj.get("dismiss_point"), ow, oh, orig_offset)

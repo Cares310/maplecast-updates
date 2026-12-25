@@ -11,8 +11,11 @@ Sin dependencias extra fuera de stdlib + edge-tts (con fallback elegante si falt
 
 import asyncio
 import base64
+import ctypes
 import json
+import os
 import re
+import tempfile
 import threading
 import urllib.error
 import urllib.request
@@ -121,6 +124,53 @@ def synthesize_speech_mp3(text, voice="es-MX-DaliaNeural", rate="+4%"):
     if not audio:
         raise RuntimeError("edge-tts devolvió audio vacío.")
     return audio
+
+
+def play_mp3_bytes_windows(mp3_bytes):
+    """Reproduce bytes MP3 por los altavoces en Windows usando winmm MCI (sin dependencias externas)."""
+    if not mp3_bytes:
+        return (False, "Audio MP3 vacío.")
+    if os.name != "nt":
+        return (False, "Reproducción local MCI solo disponible en Windows.")
+
+    fd, tmp_path = tempfile.mkstemp(prefix="maplecast_voice_", suffix=".mp3")
+    alias = f"mc_voice_{uuid.uuid4().hex[:10]}"
+    mci = ctypes.windll.winmm.mciSendStringW
+    mci_err = ctypes.windll.winmm.mciGetErrorStringW
+
+    def _err_text(code):
+        buf = ctypes.create_unicode_buffer(256)
+        try:
+            mci_err(int(code), buf, 256)
+            return buf.value.strip() or f"error MCI {code}"
+        except Exception:
+            return f"error MCI {code}"
+
+    opened = False
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(mp3_bytes)
+        rc = mci(f'open "{tmp_path}" type mpegvideo alias {alias}', None, 0, None)
+        if rc != 0:
+            return (False, _err_text(rc))
+        opened = True
+        rc = mci(f"play {alias} wait", None, 0, None)
+        if rc != 0:
+            return (False, _err_text(rc))
+        return (True, "")
+    except Exception as ex:
+        return (False, str(ex)[:120])
+    finally:
+        if opened:
+            try:
+                mci(f"close {alias}", None, 0, None)
+            except Exception:
+                pass
+        try:
+            if os.path.exists(tmp_path):
+                os.remove(tmp_path)
+        except Exception:
+            pass
 
 
 def _build_multipart_form(fields=None, files=None):

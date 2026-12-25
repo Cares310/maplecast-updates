@@ -346,7 +346,7 @@ def detect_channel_dialog_cv(img, region=None):
 
 
 def detect_go_now_cv(img):
-    """Detecta el panel flotante [Stop Route] | [Go Now] usando OpenCV."""
+    """Detecta el panel flotante [Stop Route] | [Go Now] usando OpenCV (invariante a escala)."""
     if not CV_AVAILABLE:
         return None
     try:
@@ -354,7 +354,7 @@ def detect_go_now_cv(img):
         if bgr is None:
             return None
         h, w = bgr.shape[:2]
-        if w < 120 or h < 70:
+        if w < 100 or h < 60:
             return None
         b, g, r = cv2.split(bgr)
         mask = (
@@ -362,57 +362,66 @@ def detect_go_now_cv(img):
             & ((g.astype(np.int16) - b.astype(np.int16)) > 95)
             & ((g.astype(np.int16) - r.astype(np.int16)) >= -5)
         )
-        mask[:44, :] = False
+        mask[:28, :] = False
         mask[h - 4:, :] = False
-        mask[:, :44] = False
+        mask[:, :20] = False
         mask[:, w - 6:] = False
         m_u8 = mask.astype(np.uint8) * 255
-        closed = cv2.morphologyEx(m_u8, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_RECT, (25, 3)))
+        closed = cv2.morphologyEx(m_u8, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_RECT, (17, 3)))
         num, _lbl, stats, _cen = cv2.connectedComponentsWithStats(closed, connectivity=8)
 
         for i in range(1, num):
             x0, y0, bw, bh, area = stats[i]
-            if not (34 <= bw <= 92 and 8 <= bh <= 28 and area >= 240):
+            if not (22 <= bw <= 110 and 6 <= bh <= 34 and area >= 110):
                 continue
+            s = max(0.45, min(1.50, bw / 58.0))
             x1, y1 = x0 + bw - 1, y0 + bh - 1
-            top_r = mask[y0:min(h, y0 + 2), x0 + 3:max(x0 + 4, x1 - 3)].mean()
-            bot_r = mask[max(0, y1 - 1):y1 + 1, x0 + 3:max(x0 + 4, x1 - 3)].mean()
+            pad_x = max(1, int(round(3 * s)))
+            top_r = mask[y0:min(h, y0 + 2), x0 + pad_x:max(x0 + pad_x + 1, x1 - pad_x)].mean()
+            bot_r = mask[max(0, y1 - 1):y1 + 1, x0 + pad_x:max(x0 + pad_x + 1, x1 - pad_x)].mean()
             if top_r < 0.45 or bot_r < 0.45:
                 continue
 
-            bx0, bx1 = max(0, x0 - 70), min(w, x1 + 6)
-            by0, by1 = max(0, y0 - 24), max(1, y0 - 6)
-            if bx1 - bx0 < 75 or by1 - by0 < 10:
+            bx0 = max(0, x0 - int(round(70 * s)))
+            bx1 = min(w, x1 + max(4, int(round(6 * s))))
+            by0 = max(0, y0 - int(round(24 * s)))
+            by1 = max(1, y0 - max(4, int(round(6 * s))))
+            if (bx1 - bx0) < max(36, int(round(65 * s))) or (by1 - by0) < max(6, int(round(9 * s))):
                 continue
             sub = bgr[by0:by1, bx0:bx1]
             sb, sg, sr = sub[:, :, 0], sub[:, :, 1], sub[:, :, 2]
             diff_br = sb.astype(np.int16) - sr.astype(np.int16)
             dark_r = ((sr >= 18) & (sr <= 68) & (sg >= 24) & (sg <= 78) & (sb >= 28) & (sb <= 88) & (diff_br >= -5) & (diff_br <= 28)).mean()
-            if dark_r < 0.72:
+            if dark_r < 0.65:
                 continue
 
             def _mid_gray_ratio(y_a, y_b):
-                ya, yb = max(0, int(y_a)), max(1, int(y_b))
-                if (yb - ya) < 8:
+                ya, yb = max(0, int(round(y_a))), max(1, int(round(y_b)))
+                if (yb - ya) < 5:
                     return 0.0
-                sm = bgr[ya:yb, bx0 + 6:max(bx0 + 7, bx1 - 6)]
+                mx_pad = max(2, int(round(6 * s)))
+                sm = bgr[ya:yb, bx0 + mx_pad:max(bx0 + mx_pad + 1, bx1 - mx_pad)]
                 if sm.size == 0:
                     return 0.0
                 mb, mg, mr = sm[:, :, 0], sm[:, :, 1], sm[:, :, 2]
                 return float(((mr >= 55) & (mr <= 145) & (mg >= 62) & (mg <= 155) & (mb >= 68) & (mb <= 165) & (np.abs(mr.astype(np.int16) - mb.astype(np.int16)) <= 30)).mean())
 
-            mid_r = max(_mid_gray_ratio(y0 - 44, y0 - 30), _mid_gray_ratio(y0 - 36, y0 - 22))
-            if mid_r < 0.38:
+            mid_r = max(
+                _mid_gray_ratio(y0 - 44 * s, y0 - 30 * s),
+                _mid_gray_ratio(y0 - 36 * s, y0 - 22 * s),
+            )
+            if mid_r < 0.34:
                 continue
 
-            sx0, sx1 = max(0, x0 - 60), max(1, x0 - 8)
+            sx0 = max(0, x0 - int(round(60 * s)))
+            sx1 = max(1, x0 - max(4, int(round(8 * s))))
             sub_l = bgr[y0 + 1:min(h, y1), sx0:sx1]
             if sub_l.size == 0:
                 continue
             lb_, lg_, lr_ = sub_l[:, :, 0], sub_l[:, :, 1], sub_l[:, :, 2]
             is_cyan = (lb_ > 140) & (lg_ > 120) & (lr_ < 95)
             slate_l = ((lr_ < 185) & (lg_ < 190) & (lb_ < 195) & (np.abs(lr_.astype(np.int16) - lb_.astype(np.int16)) <= 30) & (~is_cyan)).mean()
-            if slate_l < 0.60:
+            if slate_l < 0.55:
                 continue
 
             return (int(x0 + bw // 2), int(y0 + bh // 2))
@@ -549,7 +558,7 @@ def detect_already_in_area_cv(img):
 
 
 def detect_death_dialog_cv(img, region=None):
-    """Detecta el popup cian de muerte/revive ('Click OK... to revive') usando OpenCV."""
+    """Detecta el popup cian de muerte/revive ('Click OK... to revive') usando OpenCV (invariante a escala)."""
     if not CV_AVAILABLE:
         return None
     try:
@@ -562,7 +571,7 @@ def detect_death_dialog_cv(img, region=None):
         rx1, ry1 = min(w, int(rx1)), min(h, int(ry1))
         roi = bgr[ry0:ry1, rx0:rx1]
         rh, rw = roi.shape[:2]
-        if rw < 180 or rh < 110:
+        if rw < 140 or rh < 80:
             return None
 
         b, g, r = cv2.split(roi)
@@ -571,7 +580,7 @@ def detect_death_dialog_cv(img, region=None):
             & ((g.astype(np.int16) - b.astype(np.int16)) > 55)
             & (np.abs(g.astype(np.int16) - r.astype(np.int16)) < 45)
         ).astype(np.uint8) * 255
-        closed = cv2.morphologyEx(olive, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_RECT, (17, 7)))
+        closed = cv2.morphologyEx(olive, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_RECT, (13, 5)))
         num, _lbl, stats, _cen = cv2.connectedComponentsWithStats(closed, connectivity=8)
 
         diff_br = b.astype(np.int16) - r.astype(np.int16)
@@ -580,31 +589,40 @@ def detect_death_dialog_cv(img, region=None):
 
         for i in range(1, num):
             x0, y0, bw, bh, area = stats[i]
-            if not (36 <= bw <= 92 and 10 <= bh <= 36 and area >= 280):
+            if not (24 <= bw <= 115 and 7 <= bh <= 42 and area >= 140):
                 continue
+            s = max(0.45, min(1.50, bw / 66.0))
             x1 = x0 + bw - 1
             cx, cy = int(x0 + bw // 2), int(y0 + bh // 2)
 
-            # Guardia 1: ambos flancos del botón OK son cian
-            l_band = cyan[cy, max(0, x0 - 70):max(1, x0 - 16)]
-            r_band = cyan[cy, min(rw - 1, x1 + 16):min(rw, x1 + 70)]
-            if l_band.size < 10 or r_band.size < 10:
+            # Guardia 1: ambos flancos del botón OK son cian (escalado con s)
+            flank_near = max(8, int(round(16 * s)))
+            flank_far = max(24, int(round(70 * s)))
+            l_band = cyan[cy, max(0, x0 - flank_far):max(1, x0 - flank_near)]
+            r_band = cyan[cy, min(rw - 1, x1 + flank_near):min(rw, x1 + flank_far)]
+            if l_band.size < 6 or r_band.size < 6:
                 continue
-            if l_band.mean() < 0.50 or r_band.mean() < 0.50:
-                continue
-
-            # Guardia 2: cuerpo grande azul/cian arriba (dy=80..104)
-            ty0, ty1 = max(0, cy - 104), max(1, cy - 78)
-            tx0, tx1 = max(0, cx - 95), min(rw, cx + 95)
-            if (ty1 - ty0) < 10 or (tx1 - tx0) < 40:
-                continue
-            if cyan[ty0:ty1, tx0:tx1].mean() < 0.35:
+            if l_band.mean() < 0.45 or r_band.mean() < 0.45:
                 continue
 
-            # Guardia 3: banda interior azul oscura (penalty box) a dy=36..56
-            by0, by1 = max(0, cy - 56), max(1, cy - 36)
-            bx0, bx1 = max(0, cx - 100), min(rw, cx + 100)
-            if (by1 - by0) < 8 or dark_teal[by0:by1, bx0:bx1].mean() < 0.35:
+            # Guardia 2: cuerpo grande azul/cian arriba (escalado con s)
+            dy_top_far = int(round(104 * s))
+            dy_top_near = int(round(76 * s))
+            half_w = int(round(92 * s))
+            ty0, ty1 = max(0, cy - dy_top_far), max(1, cy - dy_top_near)
+            tx0, tx1 = max(0, cx - half_w), min(rw, cx + half_w)
+            if (ty1 - ty0) < 6 or (tx1 - tx0) < 24:
+                continue
+            if cyan[ty0:ty1, tx0:tx1].mean() < 0.32:
+                continue
+
+            # Guardia 3: banda interior azul oscura (penalty box, escalado con s)
+            dy_box_far = int(round(56 * s))
+            dy_box_near = int(round(34 * s))
+            half_bw = int(round(96 * s))
+            by0, by1 = max(0, cy - dy_box_far), max(1, cy - dy_box_near)
+            bx0, bx1 = max(0, cx - half_bw), min(rw, cx + half_bw)
+            if (by1 - by0) < 5 or dark_teal[by0:by1, bx0:bx1].mean() < 0.22:
                 continue
 
             return (rx0 + cx, ry0 + cy)
