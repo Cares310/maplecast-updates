@@ -1,0 +1,1798 @@
+{
+  "b2zone1": {
+    "label": "B2 Zone 1",
+    "region": "Geardock",
+    "search_term": "B2Zone1",
+    "minimap_names": [
+      "B2 Zone 1"
+    ],
+    "web_aliases": [
+      "B2 Zone 1"
+    ]
+  },
+  "b2zone2": {
+    "label": "B2 Zone 2",
+    "region": "Geardock",
+    "search_term": "B2Zone2",
+    "minimap_names": [
+      "B2 Zone 2"
+    ],
+    "web_aliases": [
+      "B2 Zone 2"
+    ]
+  },
+  "b3zone1": {
+    "label": "B3 Zone 1",
+    "region": "Geardock",
+    "search_term": "B3Zone1",
+    "minimap_names": [
+      "B3 Zone 1"
+    ],
+    "web_aliases": [
+      "B3 Zone 1"
+    ]
+  },
+  "b3zone2": {
+    "label": "B3 Zone 2",
+    "region": "Geardock",
+    "search_term": "B3Zone2",
+    "minimap_names": [
+      "B3 Zone 2"
+    ],
+    "web_aliases": [
+      "B3 Zone 2"
+    ]
+  },
+  "b4": {
+    "label": "B4",
+    "region": "Geardock",
+    "search_term": "B4",
+    "minimap_names": [
+      "B4"
+    ],
+    "web_aliases": [
+      "B4"
+    ]
+  },
+  "gobsworkshop1": {
+    "label": "Gob's Workshop 1",
+    "region": "Geardock",
+    "search_term": "Gob'sWorkshop1",
+    "minimap_names": [
+      "Gob's Workshop 1"
+    ],
+    "web_aliases": [
+      "Gob's Workshop 1"
+    ]
+  },
+  "gobsworkshop2": {
+    "label": "Gob's Workshop 2",
+    "region": "Geardock",
+    "search_term": "Gob'sWorkshop2",
+    "minimap_names": [
+      "Gob's Workshop 2"
+    ],
+    "web_aliases": [
+      "Gob's Workshop 2"
+    ]
+  },
+  "gobsworkshop3": {
+    "label": "Gob's Workshop 3",
+    "region": "Geardock",
+    "search_term": "Gob'sWorkshop3",
+    "minimap_names": [
+      "Gob's Workshop 3"
+    ],
+    "web_aliases": [
+      "Gob's Workshop 3"
+    ]
+  },
+  "gobsworkshop6": {
+    "label": "Gob's Workshop 6",
+    "region": "Geardock",
+    "search_term": "Gob'sWorkshop6",
+    "minimap_names": [
+      "Gob's Workshop 6"
+    ],
+    "web_aliases": [
+      "Gob's Workshop 6"
+    ]
+  },
+  "gobsworkshop7": {
+    "label": "Gob's Workshop 7",
+    "region": "Geardock",
+    "search_term": "Gob'sWorkshop7",
+    "minimap_names": [
+      "Gob's Workshop 7"
+    ],
+    "web_aliases": [
+      "Gob's Workshop 7"
+    ]
+  },
+  "robotdepot2": {
+    "label": "Robot Depot 2",
+    "region": "Geardock",
+    "search_term": "RobotDepot2",
+    "minimap_names": [
+      "Robot Depot 2"
+    ],
+    "web_aliases": [
+      "Robot Depot 2"
+    ]
+  },
+  "robotdepot3": {
+    "label": "Robot Depot 3",
+    "region": "Geardock",
+    "search_term": "RobotDepot3",
+    "minimap_names": [
+      "Robot Depot 3"
+    ],
+    "web_aliases": [
+      "Robot Depot 3"
+    ]
+  },
+  "robotdepot5": {
+    "label": "Robot Depot 5",
+    "region": "Geardock",
+    "search_term": "RobotDepot5",
+    "minimap_names": [
+      "Robot Depot 5"
+    ],
+    "web_aliases": [
+      "Robot Depot 5"
+    ]
+  },
+  "robotdepot6": {
+    "label": "Robot Depot 6",
+    "region": "Geardock",
+    "search_term": "RobotDepot6",
+    "minimap_names": [
+      "Robot Depot 6"
+    ],
+    "web_aliases": [
+      "Robot Depot 6"
+    ]
+  },
+  "robotdepot7": {
+    "label": "Robot Depot 7",
+    "region": "Geardock",
+    "search_term": "RobotDepot7",
+    "minimap_names": [
+      "Robot Depot 7"
+    ],
+    "web_aliases": [
+      "Robot Depot 7"
+    ]
+  },
+  "robotdepot8": {
+    "label": "Robot Depot 8",
+    "region": "Geardock",
+    "search_term": "RobotDepot8",
+    "minimap_names": [
+      "Robot Depot 8"
+    ],
+    "web_aliases": [
+      "Robot Depot 8"
+    ]
+  },
+  "slumberingkronos": {
+    "label": "Slumbering Kronos",
+    "region": "Geardock",
+    "search_term": "SlumberingKronos",
+    "minimap_names": [
+      "Slumbering Kronos"
+    ],
+    "web_aliases": [
+      "Slumbering Kronos"
+    ]
+  },
+  "fatefieldsofeternity1": {
+    "label": "Fate-Fields of Eternity 1",
+    "region": "Tallahart",
+    "search_term": "FieldsofEternity1",
+    "minimap_names": [
+      "Fate-Fields of Eternity 1"
+    ],
+    "web_aliases": [
+      "Fate-Fields of Eternity 1"
+    ]
+  },
+  "fatefieldsofeternity2": {
+    "label": "Fate-Fields of Eternity 2",
+    "region": "Tallahart",
+    "search_term": "FieldsofEternity2",
+    "minimap_names": [
+      "Fate-Fields of Eternity 2"
+    ],
+    "web_aliases": [
+      "Fate-Fields of Eternity 2"
+    ]
+  },
+  "fatefieldsofjudgment1": {
+    "label": "Fate-Fields of Judgment 1",
+    "region": "Tallahart",
+    "search_term": "FieldsofJudgment1",
+    "minimap_names": [
+      "Fate-Fields of Judgment 1"
+    ],
+    "web_aliases": [
+      "Fate-Fields of Judgment 1"
+    ]
+  },
+  "fatefieldsofjudgment2": {
+    "label": "Fate-Fields of Judgment 2",
+    "region": "Tallahart",
+    "search_term": "FieldsofJudgment2",
+    "minimap_names": [
+      "Fate-Fields of Judgment 2"
+    ],
+    "web_aliases": [
+      "Fate-Fields of Judgment 2"
+    ]
+  },
+  "fatefieldsofjudgment3": {
+    "label": "Fate-Fields of Judgment 3",
+    "region": "Tallahart",
+    "search_term": "FieldsofJudgment3",
+    "minimap_names": [
+      "Fate-Fields of Judgment 3"
+    ],
+    "web_aliases": [
+      "Fate-Fields of Judgment 3"
+    ]
+  },
+  "fatefieldsofprovidence1": {
+    "label": "Fate-Fields of Providence 1",
+    "region": "Tallahart",
+    "search_term": "FieldsofProvidence1",
+    "minimap_names": [
+      "Fate-Fields of Providence 1"
+    ],
+    "web_aliases": [
+      "Fate-Fields of Providence 1"
+    ]
+  },
+  "fatefieldsofprovidence2": {
+    "label": "Fate-Fields of Providence 2",
+    "region": "Tallahart",
+    "search_term": "FieldsofProvidence2",
+    "minimap_names": [
+      "Fate-Fields of Providence 2"
+    ],
+    "web_aliases": [
+      "Fate-Fields of Providence 2"
+    ]
+  },
+  "fatefieldsofprovidence3": {
+    "label": "Fate-Fields of Providence 3",
+    "region": "Tallahart",
+    "search_term": "FieldsofProvidence3",
+    "minimap_names": [
+      "Fate-Fields of Providence 3"
+    ],
+    "web_aliases": [
+      "Fate-Fields of Providence 3"
+    ]
+  },
+  "nightroad1": {
+    "label": "Night Road 1",
+    "region": "Tallahart",
+    "search_term": "NightRoad1",
+    "minimap_names": [
+      "Night Road 1"
+    ],
+    "web_aliases": [
+      "Night Road 1"
+    ]
+  },
+  "nightroad2": {
+    "label": "Night Road 2",
+    "region": "Tallahart",
+    "search_term": "NightRoad2",
+    "minimap_names": [
+      "Night Road 2"
+    ],
+    "web_aliases": [
+      "Night Road 2"
+    ]
+  },
+  "nightroad3": {
+    "label": "Night Road 3",
+    "region": "Tallahart",
+    "search_term": "NightRoad3",
+    "minimap_names": [
+      "Night Road 3"
+    ],
+    "web_aliases": [
+      "Night Road 3"
+    ]
+  },
+  "silentashlands1": {
+    "label": "Silent Ashlands 1",
+    "region": "Tallahart",
+    "search_term": "SilentAshlands1",
+    "minimap_names": [
+      "Silent Ashlands 1"
+    ],
+    "web_aliases": [
+      "Silent Ashlands 1"
+    ]
+  },
+  "silentashlands2": {
+    "label": "Silent Ashlands 2",
+    "region": "Tallahart",
+    "search_term": "SilentAshlands2",
+    "minimap_names": [
+      "Silent Ashlands 2"
+    ],
+    "web_aliases": [
+      "Silent Ashlands 2"
+    ]
+  },
+  "silentashlands3": {
+    "label": "Silent Ashlands 3",
+    "region": "Tallahart",
+    "search_term": "SilentAshlands3",
+    "minimap_names": [
+      "Silent Ashlands 3"
+    ],
+    "web_aliases": [
+      "Silent Ashlands 3"
+    ]
+  },
+  "amongtaintedtrees1": {
+    "label": "Among Tainted Trees 1",
+    "region": "Carcion",
+    "search_term": "AmongTaintedTrees1",
+    "minimap_names": [
+      "Among Tainted Trees 1"
+    ],
+    "web_aliases": [
+      "Among Tainted Trees 1"
+    ]
+  },
+  "amongtaintedtrees2": {
+    "label": "Among Tainted Trees 2",
+    "region": "Carcion",
+    "search_term": "AmongTaintedTrees2",
+    "minimap_names": [
+      "Among Tainted Trees 2"
+    ],
+    "web_aliases": [
+      "Among Tainted Trees 2"
+    ]
+  },
+  "amongtaintedtrees3": {
+    "label": "Among Tainted Trees 3",
+    "region": "Carcion",
+    "search_term": "AmongTaintedTrees3",
+    "minimap_names": [
+      "Among Tainted Trees 3"
+    ],
+    "web_aliases": [
+      "Among Tainted Trees 3"
+    ]
+  },
+  "breathtakingcave2": {
+    "label": "Breathtaking Cave 2",
+    "region": "Carcion",
+    "search_term": "BreathtakingCave2",
+    "minimap_names": [
+      "Breathtaking Cave 2"
+    ],
+    "web_aliases": [
+      "Breathtaking Cave 2"
+    ]
+  },
+  "breathtakingcave3": {
+    "label": "Breathtaking Cave 3",
+    "region": "Carcion",
+    "search_term": "BreathtakingCave3",
+    "minimap_names": [
+      "Breathtaking Cave 3"
+    ],
+    "web_aliases": [
+      "Breathtaking Cave 3"
+    ]
+  },
+  "breathtakingcave4": {
+    "label": "Breathtaking Cave 4",
+    "region": "Carcion",
+    "search_term": "BreathtakingCave4",
+    "minimap_names": [
+      "Breathtaking Cave 4"
+    ],
+    "web_aliases": [
+      "Breathtaking Cave 4"
+    ]
+  },
+  "calmbeach1": {
+    "label": "Calm Beach 1",
+    "region": "Carcion",
+    "search_term": "CalmBeach1",
+    "minimap_names": [
+      "Calm Beach 1"
+    ],
+    "web_aliases": [
+      "Calm Beach 1"
+    ]
+  },
+  "calmbeach2": {
+    "label": "Calm Beach 2",
+    "region": "Carcion",
+    "search_term": "CalmBeach2",
+    "minimap_names": [
+      "Calm Beach 2"
+    ],
+    "web_aliases": [
+      "Calm Beach 2"
+    ]
+  },
+  "calmbeach3": {
+    "label": "Calm Beach 3",
+    "region": "Carcion",
+    "search_term": "CalmBeach3",
+    "minimap_names": [
+      "Calm Beach 3"
+    ],
+    "web_aliases": [
+      "Calm Beach 3"
+    ]
+  },
+  "enfoldingforest1": {
+    "label": "Enfolding Forest 1",
+    "region": "Carcion",
+    "search_term": "EnfoldingForest1",
+    "minimap_names": [
+      "Enfolding Forest 1"
+    ],
+    "web_aliases": [
+      "Enfolding Forest 1"
+    ]
+  },
+  "enfoldingforest2": {
+    "label": "Enfolding Forest 2",
+    "region": "Carcion",
+    "search_term": "EnfoldingForest2",
+    "minimap_names": [
+      "Enfolding Forest 2"
+    ],
+    "web_aliases": [
+      "Enfolding Forest 2"
+    ]
+  },
+  "sunkenruins2": {
+    "label": "Sunken Ruins 2",
+    "region": "Carcion",
+    "search_term": "SunkenRuins2",
+    "minimap_names": [
+      "Sunken Ruins 2"
+    ],
+    "web_aliases": [
+      "Sunken Ruins 2"
+    ]
+  },
+  "bottomdeckpassage1": {
+    "label": "Bottom Deck Passage 1",
+    "region": "Arteria",
+    "search_term": "BottomDeckPassage1",
+    "minimap_names": [
+      "Bottom Deck Passage 1"
+    ],
+    "web_aliases": [
+      "Bottom Deck Passage 1"
+    ]
+  },
+  "bottomdeckpassage2": {
+    "label": "Bottom Deck Passage 2",
+    "region": "Arteria",
+    "search_term": "BottomDeckPassage2",
+    "minimap_names": [
+      "Bottom Deck Passage 2"
+    ],
+    "web_aliases": [
+      "Bottom Deck Passage 2"
+    ]
+  },
+  "bottomdeckpassage3": {
+    "label": "Bottom Deck Passage 3",
+    "region": "Arteria",
+    "search_term": "BottomDeckPassage3",
+    "minimap_names": [
+      "Bottom Deck Passage 3"
+    ],
+    "web_aliases": [
+      "Bottom Deck Passage 3"
+    ]
+  },
+  "bottomdeckpassage4": {
+    "label": "Bottom Deck Passage 4",
+    "region": "Arteria",
+    "search_term": "BottomDeckPassage4",
+    "minimap_names": [
+      "Bottom Deck Passage 4"
+    ],
+    "web_aliases": [
+      "Bottom Deck Passage 4"
+    ]
+  },
+  "bottomdeckpassage5": {
+    "label": "Bottom Deck Passage 5",
+    "region": "Arteria",
+    "search_term": "BottomDeckPassage5",
+    "minimap_names": [
+      "Bottom Deck Passage 5"
+    ],
+    "web_aliases": [
+      "Bottom Deck Passage 5"
+    ]
+  },
+  "bottomdeckpassage6": {
+    "label": "Bottom Deck Passage 6",
+    "region": "Arteria",
+    "search_term": "BottomDeckPassage6",
+    "minimap_names": [
+      "Bottom Deck Passage 6"
+    ],
+    "web_aliases": [
+      "Bottom Deck Passage 6"
+    ]
+  },
+  "topdeckpassage1": {
+    "label": "Top Deck Passage 1",
+    "region": "Arteria",
+    "search_term": "TopDeckPassage1",
+    "minimap_names": [
+      "Top Deck Passage 1"
+    ],
+    "web_aliases": [
+      "Top Deck Passage 1"
+    ]
+  },
+  "topdeckpassage2": {
+    "label": "Top Deck Passage 2",
+    "region": "Arteria",
+    "search_term": "TopDeckPassage2",
+    "minimap_names": [
+      "Top Deck Passage 2"
+    ],
+    "web_aliases": [
+      "Top Deck Passage 2"
+    ]
+  },
+  "topdeckpassage3": {
+    "label": "Top Deck Passage 3",
+    "region": "Arteria",
+    "search_term": "TopDeckPassage3",
+    "minimap_names": [
+      "Top Deck Passage 3"
+    ],
+    "web_aliases": [
+      "Top Deck Passage 3"
+    ]
+  },
+  "topdeckpassage4": {
+    "label": "Top Deck Passage 4",
+    "region": "Arteria",
+    "search_term": "TopDeckPassage4",
+    "minimap_names": [
+      "Top Deck Passage 4"
+    ],
+    "web_aliases": [
+      "Top Deck Passage 4"
+    ]
+  },
+  "topdeckpassage5": {
+    "label": "Top Deck Passage 5",
+    "region": "Arteria",
+    "search_term": "TopDeckPassage5",
+    "minimap_names": [
+      "Top Deck Passage 5"
+    ],
+    "web_aliases": [
+      "Top Deck Passage 5"
+    ]
+  },
+  "topdeckpassage6": {
+    "label": "Top Deck Passage 6",
+    "region": "Arteria",
+    "search_term": "TopDeckPassage6",
+    "minimap_names": [
+      "Top Deck Passage 6"
+    ],
+    "web_aliases": [
+      "Top Deck Passage 6"
+    ]
+  },
+  "drowsyautumn1": {
+    "label": "Drowsy Autumn 1",
+    "region": "Shangri-La",
+    "search_term": "DrowsyAutumn1",
+    "minimap_names": [
+      "Drowsy Autumn 1"
+    ],
+    "web_aliases": [
+      "Drowsy Autumn 1"
+    ]
+  },
+  "drowsyautumn2": {
+    "label": "Drowsy Autumn 2",
+    "region": "Shangri-La",
+    "search_term": "DrowsyAutumn2",
+    "minimap_names": [
+      "Drowsy Autumn 2"
+    ],
+    "web_aliases": [
+      "Drowsy Autumn 2"
+    ]
+  },
+  "drowsyautumn3": {
+    "label": "Drowsy Autumn 3",
+    "region": "Shangri-La",
+    "search_term": "DrowsyAutumn3",
+    "minimap_names": [
+      "Drowsy Autumn 3"
+    ],
+    "web_aliases": [
+      "Drowsy Autumn 3"
+    ]
+  },
+  "drowsyautumn4": {
+    "label": "Drowsy Autumn 4",
+    "region": "Shangri-La",
+    "search_term": "DrowsyAutumn4",
+    "minimap_names": [
+      "Drowsy Autumn 4"
+    ],
+    "web_aliases": [
+      "Drowsy Autumn 4"
+    ]
+  },
+  "bloomingspring1": {
+    "label": "Blooming Spring 1",
+    "region": "Shangri-La",
+    "search_term": "BloomingSpring1",
+    "minimap_names": [
+      "Blooming Spring 1"
+    ],
+    "web_aliases": [
+      "Blooming Spring 1"
+    ]
+  },
+  "bloomingspring2": {
+    "label": "Blooming Spring 2",
+    "region": "Shangri-La",
+    "search_term": "BloomingSpring2",
+    "minimap_names": [
+      "Blooming Spring 2"
+    ],
+    "web_aliases": [
+      "Blooming Spring 2"
+    ]
+  },
+  "bloomingspring3": {
+    "label": "Blooming Spring 3",
+    "region": "Shangri-La",
+    "search_term": "BloomingSpring3",
+    "minimap_names": [
+      "Blooming Spring 3"
+    ],
+    "web_aliases": [
+      "Blooming Spring 3"
+    ]
+  },
+  "bloomingspring4": {
+    "label": "Blooming Spring 4",
+    "region": "Shangri-La",
+    "search_term": "BloomingSpring4",
+    "minimap_names": [
+      "Blooming Spring 4"
+    ],
+    "web_aliases": [
+      "Blooming Spring 4"
+    ]
+  },
+  "harshwinter1": {
+    "label": "Harsh Winter 1",
+    "region": "Shangri-La",
+    "search_term": "HarshWinter1",
+    "minimap_names": [
+      "Harsh Winter 1"
+    ],
+    "web_aliases": [
+      "Harsh Winter 1"
+    ]
+  },
+  "harshwinter2": {
+    "label": "Harsh Winter 2",
+    "region": "Shangri-La",
+    "search_term": "HarshWinter2",
+    "minimap_names": [
+      "Harsh Winter 2"
+    ],
+    "web_aliases": [
+      "Harsh Winter 2"
+    ]
+  },
+  "harshwinter3": {
+    "label": "Harsh Winter 3",
+    "region": "Shangri-La",
+    "search_term": "HarshWinter3",
+    "minimap_names": [
+      "Harsh Winter 3"
+    ],
+    "web_aliases": [
+      "Harsh Winter 3"
+    ]
+  },
+  "harshwinter4": {
+    "label": "Harsh Winter 4",
+    "region": "Shangri-La",
+    "search_term": "HarshWinter4",
+    "minimap_names": [
+      "Harsh Winter 4"
+    ],
+    "web_aliases": [
+      "Harsh Winter 4"
+    ]
+  },
+  "capturedalley1": {
+    "label": "Captured Alley 1",
+    "region": "Odium",
+    "search_term": "CapturedAlley1",
+    "minimap_names": [
+      "Captured Alley 1"
+    ],
+    "web_aliases": [
+      "Captured Alley 1"
+    ]
+  },
+  "capturedalley2": {
+    "label": "Captured Alley 2",
+    "region": "Odium",
+    "search_term": "CapturedAlley2",
+    "minimap_names": [
+      "Captured Alley 2"
+    ],
+    "web_aliases": [
+      "Captured Alley 2"
+    ]
+  },
+  "roadtothecastlesgate2": {
+    "label": "Road to the Castle's Gate 2",
+    "region": "Odium",
+    "search_term": "adtotheCastle'sGate2",
+    "minimap_names": [
+      "Road to the Castle's Gate 2"
+    ],
+    "web_aliases": [
+      "Road to the Castle's Gate 2"
+    ]
+  },
+  "royallibrarysection1": {
+    "label": "Royal Library Section 1",
+    "region": "Cernium",
+    "search_term": "RoyalLibrarySection1",
+    "minimap_names": [
+      "Royal Library Section 1"
+    ],
+    "web_aliases": [
+      "Royal Library Section 1"
+    ]
+  },
+  "royallibrarysection2": {
+    "label": "Royal Library Section 2",
+    "region": "Cernium",
+    "search_term": "RoyalLibrarySection2",
+    "minimap_names": [
+      "Royal Library Section 2"
+    ],
+    "web_aliases": [
+      "Royal Library Section 2"
+    ]
+  },
+  "royallibrarysection3": {
+    "label": "Royal Library Section 3",
+    "region": "Cernium",
+    "search_term": "RoyalLibrarySection3",
+    "minimap_names": [
+      "Royal Library Section 3"
+    ],
+    "web_aliases": [
+      "Royal Library Section 3"
+    ]
+  },
+  "royallibrarysection4": {
+    "label": "Royal Library Section 4",
+    "region": "Cernium",
+    "search_term": "RoyalLibrarySection4",
+    "minimap_names": [
+      "Royal Library Section 4"
+    ],
+    "web_aliases": [
+      "Royal Library Section 4"
+    ]
+  },
+  "royallibrarysection5": {
+    "label": "Royal Library Section 5",
+    "region": "Cernium",
+    "search_term": "RoyalLibrarySection5",
+    "minimap_names": [
+      "Royal Library Section 5"
+    ],
+    "web_aliases": [
+      "Royal Library Section 5"
+    ]
+  },
+  "royallibrarysection6": {
+    "label": "Royal Library Section 6",
+    "region": "Cernium",
+    "search_term": "RoyalLibrarySection6",
+    "minimap_names": [
+      "Royal Library Section 6"
+    ],
+    "web_aliases": [
+      "Royal Library Section 6"
+    ]
+  },
+  "westerncityramparts1": {
+    "label": "Western City Ramparts 1",
+    "region": "Cernium",
+    "search_term": "WesternCityRamparts1",
+    "minimap_names": [
+      "Western City Ramparts 1"
+    ],
+    "web_aliases": [
+      "Western City Ramparts 1"
+    ]
+  },
+  "westerncityramparts2": {
+    "label": "Western City Ramparts 2",
+    "region": "Cernium",
+    "search_term": "WesternCityRamparts2",
+    "minimap_names": [
+      "Western City Ramparts 2"
+    ],
+    "web_aliases": [
+      "Western City Ramparts 2"
+    ]
+  },
+  "westerncityramparts3": {
+    "label": "Western City Ramparts 3",
+    "region": "Cernium",
+    "search_term": "WesternCityRamparts3",
+    "minimap_names": [
+      "Western City Ramparts 3"
+    ],
+    "web_aliases": [
+      "Western City Ramparts 3"
+    ]
+  },
+  "easterncityramparts1": {
+    "label": "Eastern City Ramparts 1",
+    "region": "Cernium",
+    "search_term": "EasternCityRamparts1",
+    "minimap_names": [
+      "Eastern City Ramparts 1"
+    ],
+    "web_aliases": [
+      "Eastern City Ramparts 1"
+    ]
+  },
+  "easterncityramparts2": {
+    "label": "Eastern City Ramparts 2",
+    "region": "Cernium",
+    "search_term": "EasternCityRamparts2",
+    "minimap_names": [
+      "Eastern City Ramparts 2"
+    ],
+    "web_aliases": [
+      "Eastern City Ramparts 2"
+    ]
+  },
+  "easterncityramparts3": {
+    "label": "Eastern City Ramparts 3",
+    "region": "Cernium",
+    "search_term": "EasternCityRamparts3",
+    "minimap_names": [
+      "Eastern City Ramparts 3"
+    ],
+    "web_aliases": [
+      "Eastern City Ramparts 3"
+    ]
+  },
+  "endoftheworld14": {
+    "label": "End of the World 1-4",
+    "region": "Limina",
+    "search_term": "EndoftheWorld1-4",
+    "minimap_names": [
+      "End of the World 1-4"
+    ],
+    "web_aliases": [
+      "End of the World 1-4"
+    ]
+  },
+  "endoftheworld15": {
+    "label": "End of the World 1-5",
+    "region": "Limina",
+    "search_term": "EndoftheWorld1-5",
+    "minimap_names": [
+      "End of the World 1-5"
+    ],
+    "web_aliases": [
+      "End of the World 1-5"
+    ]
+  },
+  "endoftheworld16": {
+    "label": "End of the World 1-6",
+    "region": "Limina",
+    "search_term": "EndoftheWorld1-6",
+    "minimap_names": [
+      "End of the World 1-6"
+    ],
+    "web_aliases": [
+      "End of the World 1-6"
+    ]
+  },
+  "endoftheworld17": {
+    "label": "End of the World 1-7",
+    "region": "Limina",
+    "search_term": "EndoftheWorld1-7",
+    "minimap_names": [
+      "End of the World 1-7"
+    ],
+    "web_aliases": [
+      "End of the World 1-7"
+    ]
+  },
+  "endoftheworld25": {
+    "label": "End of the World 2-5",
+    "region": "Limina",
+    "search_term": "EndoftheWorld2-5",
+    "minimap_names": [
+      "End of the World 2-5"
+    ],
+    "web_aliases": [
+      "End of the World 2-5"
+    ]
+  },
+  "endoftheworld26": {
+    "label": "End of the World 2-6",
+    "region": "Limina",
+    "search_term": "EndoftheWorld2-6",
+    "minimap_names": [
+      "End of the World 2-6"
+    ],
+    "web_aliases": [
+      "End of the World 2-6"
+    ]
+  },
+  "endoftheworld27": {
+    "label": "End of the World 2-7",
+    "region": "Limina",
+    "search_term": "EndoftheWorld2-7",
+    "minimap_names": [
+      "End of the World 2-7"
+    ],
+    "web_aliases": [
+      "End of the World 2-7"
+    ]
+  },
+  "endoftheworld28": {
+    "label": "End of the World 2-8",
+    "region": "Limina",
+    "search_term": "EndoftheWorld2-8",
+    "minimap_names": [
+      "End of the World 2-8"
+    ],
+    "web_aliases": [
+      "End of the World 2-8"
+    ]
+  },
+  "thefinaledgeoflight6": {
+    "label": "The Final Edge of Light 6",
+    "region": "Limina",
+    "search_term": "TheFinalEdgeofLight6",
+    "minimap_names": [
+      "The Final Edge of Light 6"
+    ],
+    "web_aliases": [
+      "The Final Edge of Light 6"
+    ]
+  },
+  "thefinaledgeoflight7": {
+    "label": "The Final Edge of Light 7",
+    "region": "Limina",
+    "search_term": "TheFinalEdgeofLight7",
+    "minimap_names": [
+      "The Final Edge of Light 7"
+    ],
+    "web_aliases": [
+      "The Final Edge of Light 7"
+    ]
+  },
+  "trainwithnodestination1": {
+    "label": "Train with No Destination 1",
+    "region": "Arcana",
+    "search_term": "inwithNoDestination1",
+    "minimap_names": [
+      "Train with No Destination 1"
+    ],
+    "web_aliases": [
+      "Train with No Destination 1"
+    ]
+  },
+  "trainwithnodestination2": {
+    "label": "Train with No Destination 2",
+    "region": "Arcana",
+    "search_term": "inwithNoDestination2",
+    "minimap_names": [
+      "Train with No Destination 2"
+    ],
+    "web_aliases": [
+      "Train with No Destination 2"
+    ]
+  },
+  "trainwithnodestination3": {
+    "label": "Train with No Destination 3",
+    "region": "Arcana",
+    "search_term": "inwithNoDestination3",
+    "minimap_names": [
+      "Train with No Destination 3"
+    ],
+    "web_aliases": [
+      "Train with No Destination 3"
+    ]
+  },
+  "trainwithnodestination4": {
+    "label": "Train with No Destination 4",
+    "region": "Arcana",
+    "search_term": "inwithNoDestination4",
+    "minimap_names": [
+      "Train with No Destination 4"
+    ],
+    "web_aliases": [
+      "Train with No Destination 4"
+    ]
+  },
+  "northernoutskirts": {
+    "label": "Northern Outskirts",
+    "region": "Arcana",
+    "search_term": "NorthernOutskirts",
+    "minimap_names": [
+      "Northern Outskirts"
+    ],
+    "web_aliases": [
+      "Northern Outskirts"
+    ]
+  },
+  "phantasmalroad1": {
+    "label": "Phantasmal Road 1",
+    "region": "Tallahart",
+    "search_term": "PhantasmalRoad1",
+    "minimap_names": [
+      "Phantasmal Road 1"
+    ],
+    "web_aliases": [
+      "Phantasmal Road 1"
+    ]
+  },
+  "phantasmalroad2": {
+    "label": "Phantasmal Road 2",
+    "region": "Tallahart",
+    "search_term": "PhantasmalRoad2",
+    "minimap_names": [
+      "Phantasmal Road 2"
+    ],
+    "web_aliases": [
+      "Phantasmal Road 2"
+    ]
+  },
+  "phantasmalroad3": {
+    "label": "Phantasmal Road 3",
+    "region": "Tallahart",
+    "search_term": "PhantasmalRoad3",
+    "minimap_names": [
+      "Phantasmal Road 3"
+    ],
+    "web_aliases": [
+      "Phantasmal Road 3"
+    ]
+  },
+  "phantasmalroad4": {
+    "label": "Phantasmal Road 4",
+    "region": "Tallahart",
+    "search_term": "PhantasmalRoad4",
+    "minimap_names": [
+      "Phantasmal Road 4"
+    ],
+    "web_aliases": [
+      "Phantasmal Road 4"
+    ]
+  },
+  "gentlesummer1": {
+    "label": "Gentle Summer 1",
+    "region": "Carcion",
+    "search_term": "GentleSummer1",
+    "minimap_names": [
+      "Gentle Summer 1"
+    ],
+    "web_aliases": [
+      "Gentle Summer 1"
+    ]
+  },
+  "gentlesummer2": {
+    "label": "Gentle Summer 2",
+    "region": "Carcion",
+    "search_term": "GentleSummer2",
+    "minimap_names": [
+      "Gentle Summer 2"
+    ],
+    "web_aliases": [
+      "Gentle Summer 2"
+    ]
+  },
+  "gentlesummer3": {
+    "label": "Gentle Summer 3",
+    "region": "Carcion",
+    "search_term": "GentleSummer3",
+    "minimap_names": [
+      "Gentle Summer 3"
+    ],
+    "web_aliases": [
+      "Gentle Summer 3"
+    ]
+  },
+  "gentlesummer4": {
+    "label": "Gentle Summer 4",
+    "region": "Carcion",
+    "search_term": "GentleSummer4",
+    "minimap_names": [
+      "Gentle Summer 4"
+    ],
+    "web_aliases": [
+      "Gentle Summer 4"
+    ]
+  },
+  "capturedalley3": {
+    "label": "Captured Alley 3",
+    "region": "Odium",
+    "search_term": "CapturedAlley3",
+    "minimap_names": [
+      "Captured Alley 3"
+    ],
+    "web_aliases": [
+      "Captured Alley 3"
+    ]
+  },
+  "capturedalley4": {
+    "label": "Captured Alley 4",
+    "region": "Odium",
+    "search_term": "CapturedAlley4",
+    "minimap_names": [
+      "Captured Alley 4"
+    ],
+    "web_aliases": [
+      "Captured Alley 4"
+    ]
+  },
+  "hotelarcusoutlawinfestedwastes1": {
+    "label": "Hotel Arcus: Outlaw-Infested Wastes 1",
+    "region": "Hotel Arcus",
+    "search_term": "InfestedWastes1",
+    "minimap_names": [
+      "Hotel Arcus: Outlaw-Infested Wastes 1"
+    ],
+    "web_aliases": [
+      "Hotel Arcus: Outlaw-Infested Wastes 1"
+    ]
+  },
+  "hotelarcusoutlawinfestedwastes2": {
+    "label": "Hotel Arcus: Outlaw-Infested Wastes 2",
+    "region": "Hotel Arcus",
+    "search_term": "InfestedWastes2",
+    "minimap_names": [
+      "Hotel Arcus: Outlaw-Infested Wastes 2"
+    ],
+    "web_aliases": [
+      "Hotel Arcus: Outlaw-Infested Wastes 2"
+    ]
+  },
+  "hotelarcusoutlawinfestedwastes3": {
+    "label": "Hotel Arcus: Outlaw-Infested Wastes 3",
+    "region": "Hotel Arcus",
+    "search_term": "InfestedWastes3",
+    "minimap_names": [
+      "Hotel Arcus: Outlaw-Infested Wastes 3"
+    ],
+    "web_aliases": [
+      "Hotel Arcus: Outlaw-Infested Wastes 3"
+    ]
+  },
+  "hotelarcusoutlawinfestedwastes4": {
+    "label": "Hotel Arcus: Outlaw-Infested Wastes 4",
+    "region": "Hotel Arcus",
+    "search_term": "InfestedWastes4",
+    "minimap_names": [
+      "Hotel Arcus: Outlaw-Infested Wastes 4"
+    ],
+    "web_aliases": [
+      "Hotel Arcus: Outlaw-Infested Wastes 4"
+    ]
+  },
+  "nostalgicdriveintheater1": {
+    "label": "Nostalgic Drive-in Theater 1",
+    "region": "Hotel Arcus",
+    "search_term": "inTheater1",
+    "minimap_names": [
+      "Nostalgic Drive-in Theater 1"
+    ],
+    "web_aliases": [
+      "Nostalgic Drive-in Theater 1"
+    ]
+  },
+  "nostalgicdriveintheater2": {
+    "label": "Nostalgic Drive-in Theater 2",
+    "region": "Hotel Arcus",
+    "search_term": "inTheater2",
+    "minimap_names": [
+      "Nostalgic Drive-in Theater 2"
+    ],
+    "web_aliases": [
+      "Nostalgic Drive-in Theater 2"
+    ]
+  },
+  "nostalgicdriveintheater3": {
+    "label": "Nostalgic Drive-in Theater 3",
+    "region": "Hotel Arcus",
+    "search_term": "inTheater3",
+    "minimap_names": [
+      "Nostalgic Drive-in Theater 3"
+    ],
+    "web_aliases": [
+      "Nostalgic Drive-in Theater 3"
+    ]
+  },
+  "coreofsuffering1": {
+    "label": "Core of Suffering 1",
+    "region": "Labyrinth",
+    "search_term": "CoreofSuffering1",
+    "minimap_names": [
+      "Core of Suffering 1"
+    ],
+    "web_aliases": [
+      "Core of Suffering 1"
+    ]
+  },
+  "coreofsuffering2": {
+    "label": "Core of Suffering 2",
+    "region": "Labyrinth",
+    "search_term": "CoreofSuffering2",
+    "minimap_names": [
+      "Core of Suffering 2"
+    ],
+    "web_aliases": [
+      "Core of Suffering 2"
+    ]
+  },
+  "coreofsuffering3": {
+    "label": "Core of Suffering 3",
+    "region": "Labyrinth",
+    "search_term": "CoreofSuffering3",
+    "minimap_names": [
+      "Core of Suffering 3"
+    ],
+    "web_aliases": [
+      "Core of Suffering 3"
+    ]
+  },
+  "coreofsuffering4": {
+    "label": "Core of Suffering 4",
+    "region": "Labyrinth",
+    "search_term": "CoreofSuffering4",
+    "minimap_names": [
+      "Core of Suffering 4"
+    ],
+    "web_aliases": [
+      "Core of Suffering 4"
+    ]
+  },
+  "coreofsuffering5": {
+    "label": "Core of Suffering 5",
+    "region": "Labyrinth",
+    "search_term": "CoreofSuffering5",
+    "minimap_names": [
+      "Core of Suffering 5"
+    ],
+    "web_aliases": [
+      "Core of Suffering 5"
+    ]
+  },
+  "deepcore1": {
+    "label": "Deep Core 1",
+    "region": "Labyrinth",
+    "search_term": "DeepCore1",
+    "minimap_names": [
+      "Deep Core 1"
+    ],
+    "web_aliases": [
+      "Deep Core 1"
+    ]
+  },
+  "deepcore2": {
+    "label": "Deep Core 2",
+    "region": "Labyrinth",
+    "search_term": "DeepCore2",
+    "minimap_names": [
+      "Deep Core 2"
+    ],
+    "web_aliases": [
+      "Deep Core 2"
+    ]
+  },
+  "deepcore3": {
+    "label": "Deep Core 3",
+    "region": "Labyrinth",
+    "search_term": "DeepCore3",
+    "minimap_names": [
+      "Deep Core 3"
+    ],
+    "web_aliases": [
+      "Deep Core 3"
+    ]
+  },
+  "voidcurrent1": {
+    "label": "Void Current 1",
+    "region": "Moonbridge",
+    "search_term": "VoidCurrent1",
+    "minimap_names": [
+      "Void Current 1"
+    ],
+    "web_aliases": [
+      "Void Current 1"
+    ]
+  },
+  "voidcurrent2": {
+    "label": "Void Current 2",
+    "region": "Moonbridge",
+    "search_term": "VoidCurrent2",
+    "minimap_names": [
+      "Void Current 2"
+    ],
+    "web_aliases": [
+      "Void Current 2"
+    ]
+  },
+  "voidcurrent3": {
+    "label": "Void Current 3",
+    "region": "Moonbridge",
+    "search_term": "VoidCurrent3",
+    "minimap_names": [
+      "Void Current 3"
+    ],
+    "web_aliases": [
+      "Void Current 3"
+    ]
+  },
+  "voidcurrent4": {
+    "label": "Void Current 4",
+    "region": "Moonbridge",
+    "search_term": "VoidCurrent4",
+    "minimap_names": [
+      "Void Current 4"
+    ],
+    "web_aliases": [
+      "Void Current 4"
+    ]
+  },
+  "lasthorizon1": {
+    "label": "Last Horizon 1",
+    "region": "Moonbridge",
+    "search_term": "LastHorizon1",
+    "minimap_names": [
+      "Last Horizon 1"
+    ],
+    "web_aliases": [
+      "Last Horizon 1"
+    ]
+  },
+  "lasthorizon2": {
+    "label": "Last Horizon 2",
+    "region": "Moonbridge",
+    "search_term": "LastHorizon2",
+    "minimap_names": [
+      "Last Horizon 2"
+    ],
+    "web_aliases": [
+      "Last Horizon 2"
+    ]
+  },
+  "lasthorizon3": {
+    "label": "Last Horizon 3",
+    "region": "Moonbridge",
+    "search_term": "LastHorizon3",
+    "minimap_names": [
+      "Last Horizon 3"
+    ],
+    "web_aliases": [
+      "Last Horizon 3"
+    ]
+  },
+  "lasthorizon4": {
+    "label": "Last Horizon 4",
+    "region": "Moonbridge",
+    "search_term": "LastHorizon4",
+    "minimap_names": [
+      "Last Horizon 4"
+    ],
+    "web_aliases": [
+      "Last Horizon 4"
+    ]
+  },
+  "mirrortouchedsea1": {
+    "label": "Mirror-Touched Sea 1",
+    "region": "Esfera",
+    "search_term": "Mirror-TouchedSea1",
+    "minimap_names": [
+      "Mirror-Touched Sea 1"
+    ],
+    "web_aliases": [
+      "Mirror-Touched Sea 1"
+    ]
+  },
+  "mirrortouchedsea2": {
+    "label": "Mirror-Touched Sea 2",
+    "region": "Esfera",
+    "search_term": "Mirror-TouchedSea2",
+    "minimap_names": [
+      "Mirror-Touched Sea 2"
+    ],
+    "web_aliases": [
+      "Mirror-Touched Sea 2"
+    ]
+  },
+  "mirrortouchedsea3": {
+    "label": "Mirror-Touched Sea 3",
+    "region": "Esfera",
+    "search_term": "Mirror-TouchedSea3",
+    "minimap_names": [
+      "Mirror-Touched Sea 3"
+    ],
+    "web_aliases": [
+      "Mirror-Touched Sea 3"
+    ]
+  },
+  "mirrortouchedsea4": {
+    "label": "Mirror-Touched Sea 4",
+    "region": "Esfera",
+    "search_term": "Mirror-TouchedSea4",
+    "minimap_names": [
+      "Mirror-Touched Sea 4"
+    ],
+    "web_aliases": [
+      "Mirror-Touched Sea 4"
+    ]
+  },
+  "radianttemple1": {
+    "label": "Radiant Temple 1",
+    "region": "Esfera",
+    "search_term": "RadiantTemple1",
+    "minimap_names": [
+      "Radiant Temple 1"
+    ],
+    "web_aliases": [
+      "Radiant Temple 1"
+    ]
+  },
+  "radianttemple2": {
+    "label": "Radiant Temple 2",
+    "region": "Esfera",
+    "search_term": "RadiantTemple2",
+    "minimap_names": [
+      "Radiant Temple 2"
+    ],
+    "web_aliases": [
+      "Radiant Temple 2"
+    ]
+  },
+  "radianttemple3": {
+    "label": "Radiant Temple 3",
+    "region": "Esfera",
+    "search_term": "RadiantTemple3",
+    "minimap_names": [
+      "Radiant Temple 3"
+    ],
+    "web_aliases": [
+      "Radiant Temple 3"
+    ]
+  },
+  "radianttemple4": {
+    "label": "Radiant Temple 4",
+    "region": "Esfera",
+    "search_term": "RadiantTemple4",
+    "minimap_names": [
+      "Radiant Temple 4"
+    ],
+    "web_aliases": [
+      "Radiant Temple 4"
+    ]
+  },
+  "thatdayintrueffet1": {
+    "label": "That Day in Trueffet 1",
+    "region": "Morass",
+    "search_term": "ThatDayinTrueffet1",
+    "minimap_names": [
+      "That Day in Trueffet 1"
+    ],
+    "web_aliases": [
+      "That Day in Trueffet 1"
+    ]
+  },
+  "thatdayintrueffet2": {
+    "label": "That Day in Trueffet 2",
+    "region": "Morass",
+    "search_term": "ThatDayinTrueffet2",
+    "minimap_names": [
+      "That Day in Trueffet 2"
+    ],
+    "web_aliases": [
+      "That Day in Trueffet 2"
+    ]
+  },
+  "thatdayintrueffet3": {
+    "label": "That Day in Trueffet 3",
+    "region": "Morass",
+    "search_term": "ThatDayinTrueffet3",
+    "minimap_names": [
+      "That Day in Trueffet 3"
+    ],
+    "web_aliases": [
+      "That Day in Trueffet 3"
+    ]
+  },
+  "thatdayintrueffet4": {
+    "label": "That Day in Trueffet 4",
+    "region": "Morass",
+    "search_term": "ThatDayinTrueffet4",
+    "minimap_names": [
+      "That Day in Trueffet 4"
+    ],
+    "web_aliases": [
+      "That Day in Trueffet 4"
+    ]
+  },
+  "closedarea1": {
+    "label": "Closed Area 1",
+    "region": "Morass",
+    "search_term": "ClosedArea1",
+    "minimap_names": [
+      "Closed Area 1"
+    ],
+    "web_aliases": [
+      "Closed Area 1"
+    ]
+  },
+  "closedarea2": {
+    "label": "Closed Area 2",
+    "region": "Morass",
+    "search_term": "ClosedArea2",
+    "minimap_names": [
+      "Closed Area 2"
+    ],
+    "web_aliases": [
+      "Closed Area 2"
+    ]
+  },
+  "closedarea3": {
+    "label": "Closed Area 3",
+    "region": "Morass",
+    "search_term": "ClosedArea3",
+    "minimap_names": [
+      "Closed Area 3"
+    ],
+    "web_aliases": [
+      "Closed Area 3"
+    ]
+  },
+  "chickenfestival1": {
+    "label": "Chicken Festival 1",
+    "region": "Lachelein",
+    "search_term": "ChickenFestival1",
+    "minimap_names": [
+      "Chicken Festival 1"
+    ],
+    "web_aliases": [
+      "Chicken Festival 1"
+    ]
+  },
+  "chickenfestival2": {
+    "label": "Chicken Festival 2",
+    "region": "Lachelein",
+    "search_term": "ChickenFestival2",
+    "minimap_names": [
+      "Chicken Festival 2"
+    ],
+    "web_aliases": [
+      "Chicken Festival 2"
+    ]
+  },
+  "chickenfestival3": {
+    "label": "Chicken Festival 3",
+    "region": "Lachelein",
+    "search_term": "ChickenFestival3",
+    "minimap_names": [
+      "Chicken Festival 3"
+    ],
+    "web_aliases": [
+      "Chicken Festival 3"
+    ]
+  },
+  "revelationplace1": {
+    "label": "Revelation Place 1",
+    "region": "Lachelein",
+    "search_term": "RevelationPlace1",
+    "minimap_names": [
+      "Revelation Place 1"
+    ],
+    "web_aliases": [
+      "Revelation Place 1"
+    ]
+  },
+  "revelationplace2": {
+    "label": "Revelation Place 2",
+    "region": "Lachelein",
+    "search_term": "RevelationPlace2",
+    "minimap_names": [
+      "Revelation Place 2"
+    ],
+    "web_aliases": [
+      "Revelation Place 2"
+    ]
+  },
+  "revelationplace3": {
+    "label": "Revelation Place 3",
+    "region": "Lachelein",
+    "search_term": "RevelationPlace3",
+    "minimap_names": [
+      "Revelation Place 3"
+    ],
+    "web_aliases": [
+      "Revelation Place 3"
+    ]
+  },
+  "clocktowerofnightmares1f": {
+    "label": "Clocktower of Nightmares 1F",
+    "region": "Lachelein",
+    "search_term": "ktowerofNightmares1F",
+    "minimap_names": [
+      "Clocktower of Nightmares 1F"
+    ],
+    "web_aliases": [
+      "Clocktower of Nightmares 1F"
+    ]
+  },
+  "clocktowerofnightmares2f": {
+    "label": "Clocktower of Nightmares 2F",
+    "region": "Lachelein",
+    "search_term": "ktowerofNightmares2F",
+    "minimap_names": [
+      "Clocktower of Nightmares 2F"
+    ],
+    "web_aliases": [
+      "Clocktower of Nightmares 2F"
+    ]
+  },
+  "clocktowerofnightmares3f": {
+    "label": "Clocktower of Nightmares 3F",
+    "region": "Lachelein",
+    "search_term": "ktowerofNightmares3F",
+    "minimap_names": [
+      "Clocktower of Nightmares 3F"
+    ],
+    "web_aliases": [
+      "Clocktower of Nightmares 3F"
+    ]
+  },
+  "clocktowerofnightmares4f": {
+    "label": "Clocktower of Nightmares 4F",
+    "region": "Lachelein",
+    "search_term": "ktowerofNightmares4F",
+    "minimap_names": [
+      "Clocktower of Nightmares 4F"
+    ],
+    "web_aliases": [
+      "Clocktower of Nightmares 4F"
+    ]
+  },
+  "slurpyforestdepths": {
+    "label": "Slurpy Forest Depths",
+    "region": "Chu Chu",
+    "search_term": "SlurpyForestDepths",
+    "minimap_names": [
+      "Slurpy Forest Depths"
+    ],
+    "web_aliases": [
+      "Slurpy Forest Depths"
+    ]
+  },
+  "bittybobbleforest1": {
+    "label": "Bitty-Bobble Forest 1",
+    "region": "Chu Chu",
+    "search_term": "Bitty-BobbleForest1",
+    "minimap_names": [
+      "Bitty-Bobble Forest 1"
+    ],
+    "web_aliases": [
+      "Bitty-Bobble Forest 1"
+    ]
+  },
+  "bittybobbleforest2": {
+    "label": "Bitty-Bobble Forest 2",
+    "region": "Chu Chu",
+    "search_term": "Bitty-BobbleForest2",
+    "minimap_names": [
+      "Bitty-Bobble Forest 2"
+    ],
+    "web_aliases": [
+      "Bitty-Bobble Forest 2"
+    ]
+  },
+  "belowthecave": {
+    "label": "Below the Cave",
+    "region": "Vanishing Journey",
+    "search_term": "BelowtheCave",
+    "minimap_names": [
+      "Below the Cave"
+    ],
+    "web_aliases": [
+      "Below the Cave"
+    ]
+  },
+  "caveofreposeeasterncavepath1": {
+    "label": "Cave of Repose: Eastern Cave Path 1",
+    "region": "Vanishing Journey",
+    "search_term": "ose:EasternCavePath1",
+    "minimap_names": [
+      "Cave of Repose: Eastern Cave Path 1"
+    ],
+    "web_aliases": [
+      "Cave of Repose: Eastern Cave Path 1"
+    ]
+  },
+  "caveofreposeeasterncavepath2": {
+    "label": "Cave of Repose: Eastern Cave Path 2",
+    "region": "Vanishing Journey",
+    "search_term": "ose:EasternCavePath2",
+    "minimap_names": [
+      "Cave of Repose: Eastern Cave Path 2"
+    ],
+    "web_aliases": [
+      "Cave of Repose: Eastern Cave Path 2"
+    ]
+  },
+  "caveofreposelowerpath": {
+    "label": "Cave of Repose: Lower Path",
+    "region": "Vanishing Journey",
+    "search_term": "veofRepose:LowerPath",
+    "minimap_names": [
+      "Cave of Repose: Lower Path"
+    ],
+    "web_aliases": [
+      "Cave of Repose: Lower Path"
+    ]
+  },
+  "toyfactory": {
+    "label": "Toy Factory <Main Process 1>",
+    "region": "Ludibrium",
+    "search_term": "actory<MainProcess1>",
+    "minimap_names": [
+      "Toy Factory <Main Process 1>",
+      "Main Process 1"
+    ],
+    "web_aliases": [
+      "Toy Factory",
+      "Toy Factory <Main Process 1>",
+      "Toy Factory : 7"
+    ]
+  }
+}

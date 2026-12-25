@@ -1,0 +1,23 @@
+# Archivos personales / secretos / herramientas privadas (NUNCA subir a GitHub)
+live_board_config.json
+sync_config.json
+update_config.json
+publish_config.json
+learned_maps.json
+map_route_memory.json
+metrics_history.json
+live_board.log
+generar_licencia.py
+issued_licenses.log
+license.key
+license_state.json
+debug_cv/
+build/
+dist/
+*.spec
+build_exe.py
+COMPILAR_EXE.bat
+__pycache__/
+*.pyc
+*.bak
+*.tmp

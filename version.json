@@ -1,0 +1,26 @@
+{
+  "version": "1.1.1",
+  "released_at": "2026-12-25",
+  "notes": "MapleCast Live Board v1.1.1: detección precisa de Familiares por esquinas azules (evita falsos positivos y apagado accidental con F8), bloqueo de foco en barra SEARCH y limpieza segura en CRD, protección contra falsos positivos en barra de tareas/canales, soporte de nombres largos y mapas con guion (ej. FieldsofProvidence3), Agente IA multi-proveedor + agente de voz (edge-tts + Telegram/Discord), y auto-actualizador optimizado con descarga streaming y verificación SHA-256 desde GitHub Releases.",
+  "files": [
+    "app_live_board.py",
+    "vision_cv.py",
+    "map_memory.py",
+    "map_catalog.json",
+    "license_manager.py",
+    "ai_supervisor.py",
+    "voice_agent.py",
+    "inaribot_sync.user.js",
+    "metrics_tracker.py",
+    "discord_bridge.py",
+    "updater.py",
+    "requirements.txt",
+    "assets/app_logo.png",
+    "assets/app_logo.ico",
+    "assets/fsr_logo.png",
+    "assets/skull_icon.png"
+  ],
+  "exe_file": "MapleCastLiveBoard.exe",
+  "exe_url": "https://github.com/Cares310/maplecast-updates/releases/download/v1.1.1/MapleCastLiveBoard.exe",
+  "exe_sha256": "e0a820bf840359e170e01084a1b11009e105dc00e53f002d9679bacdd109656c"
+}

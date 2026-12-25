@@ -1,0 +1,1918 @@
+"""
+MapleCast Live Board - Motor de Visión OpenCV (vision_cv.py)
+Detección vectorizada rápida de estados de pantalla, botones y popups bloqueantes,
+más diagnósticos visuales anotados en debug_cv/ cuando ocurre un fallo real.
+"""
+
+import base64
+import datetime
+import os
+import re
+import time
+
+try:
+    import cv2
+    import numpy as np
+    CV_AVAILABLE = True
+except Exception:
+    cv2 = None
+    np = None
+    CV_AVAILABLE = False
+
+
+def to_bgr(img):
+    """Convierte PIL.Image (RGB) o np.ndarray a matriz BGR uint8 de OpenCV."""
+    if not CV_AVAILABLE or img is None:
+        return None
+    if isinstance(img, np.ndarray):
+        if img.ndim == 2:
+            return cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
+        if img.shape[2] == 4:
+            return cv2.cvtColor(img, cv2.COLOR_BGRA2BGR)
+        return img
+    arr = np.asarray(img.convert("RGB"))
+    return cv2.cvtColor(arr, cv2.COLOR_RGB2BGR)
+
+
+def _mask_excluded_rects(bgr, exclude_rect=None):
+    """Devuelve una copia BGR con una o varias regiones (x0, y0, x1, y1) puestas en negro."""
+    if not exclude_rect:
+        return bgr
+    out = bgr.copy()
+    h, w = out.shape[:2]
+    rects = (
+        [exclude_rect]
+        if (len(exclude_rect) == 4 and isinstance(exclude_rect[0], (int, float)))
+        else list(exclude_rect)
+    )
+    for rect in rects:
+        if not rect or len(rect) != 4:
+            continue
+        ex0 = max(0, min(w, int(rect[0])))
+        ey0 = max(0, min(h, int(rect[1])))
+        ex1 = max(0, min(w, int(rect[2])))
+        ey1 = max(0, min(h, int(rect[3])))
+        if ex1 > ex0 and ey1 > ey0:
+            out[ey0:ey1, ex0:ex1] = 0
+    return out
+
+
+def detect_game_viewport_cv(img, exclude_rect=None):
+    """
+    Detecta visualmente el viewport de MapleStory (incluso dentro de Chrome Remote Desktop
+    o cualquier resolución) anclado en el par barra HP roja + barra MP azul del HUD.
+    Devuelve {"rect": (x, y, w, h), "focus": (fx, fy), "hp_bar": (x0, y0, bw, bh)} o None.
+    """
+    if not CV_AVAILABLE:
+        return None
+    try:
+        bgr = to_bgr(img)
+        if bgr is None:
+            return None
+        if exclude_rect:
+            bgr = _mask_excluded_rects(bgr, exclude_rect)
+        hh, ww = bgr.shape[:2]
+        if ww < 400 or hh < 300:
+            return None
+
+        b, g, r = cv2.split(bgr)
+        bi, gi, ri = b.astype(np.int16), g.astype(np.int16), r.astype(np.int16)
+        hp = ((ri > 142) & ((ri - gi) > 42) & ((ri - bi) > 28)).astype(np.uint8) * 255
+        hp_c = cv2.morphologyEx(hp, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_RECT, (19, 3)))
+        num, _lbl, stats, _cen = cv2.connectedComponentsWithStats(hp_c, connectivity=8)
+
+        best = None
+        for i in range(1, num):
+            x0, y0, bw, bh, area = stats[i]
+            if not (14 <= bw <= 280 and 4 <= bh <= 24 and area >= 45):
+                continue
+            if y0 < int(hh * 0.25):
+                continue
+            by0, by1 = min(hh - 1, y0 + bh), min(hh, y0 + bh + 22)
+            if (by1 - by0) < 4:
+                continue
+            sub_b = bi[by0:by1, x0:x0 + bw]
+            sub_r = ri[by0:by1, x0:x0 + bw]
+            mp_r = float(((sub_b > 118) & ((sub_b - sub_r) > 35)).mean())
+            if mp_r < 0.20:
+                continue
+
+            # Medir ancho completo de la barra azul MP para no encoger el viewport si la vida está baja
+            mx0 = max(0, int(x0) - 40)
+            mx1 = min(ww, int(x0 + bw) + 110)
+            mp_band = (bi[by0:by1, mx0:mx1] > 118) & ((bi[by0:by1, mx0:mx1] - ri[by0:by1, mx0:mx1]) > 35)
+            mp_cols = np.where(mp_band.mean(axis=0) >= 0.20)[0]
+            mp_bw = int(mp_cols[-1] - mp_cols[0] + 1) if len(mp_cols) >= 10 else int(bw)
+
+            lx0, lx1 = max(0, int(x0) - 45), max(1, int(x0) - 4)
+            hud_dark = (
+                float(((ri[y0:by1, lx0:lx1] < 95) & (gi[y0:by1, lx0:lx1] < 95) & (bi[y0:by1, lx0:lx1] < 105)).mean())
+                if (lx1 > lx0) else 0.0
+            )
+            if hud_dark < 0.35:
+                continue
+            score = mp_r * (1.0 + hud_dark) * min(2.0, max(bw, mp_bw) / 80.0)
+            if best is None or score > best[0]:
+                best = (score, int(x0), int(y0), int(bw), int(bh), mp_bw)
+
+        if best is None:
+            tb = detect_maple_titlebar_cv(bgr)
+            if tb is not None:
+                cx, cy, cw = tb
+                est_h = min(hh - cy, int(round(cw * 0.62)))
+                eh = max(240, int(est_h))
+                return {
+                    "rect": (int(cx), int(cy), int(cw), int(eh)),
+                    "focus": (int(cx + cw * 0.45), int(cy + max(120, eh * 0.48))),
+                    "hp_bar": None,
+                }
+            return None
+        _, x0, y0, bw, bh, mp_bw = best
+        bar_w = max(bw, mp_bw, 125)
+        scale = max(0.85, min(1.8, bar_w / 132.0))
+        est_w = min(ww, int(round(880 * scale)))
+        est_h = min(hh, int(round(560 * scale)))
+        cx = x0 + max(bw, mp_bw) // 2
+        left = max(0, cx - int(est_w * 0.45))
+        right = min(ww, left + est_w)
+        bottom = min(hh, y0 + bh + int(round(55 * scale)))
+        top = max(0, bottom - est_h)
+        focus = (
+            int(max(left + 80, min(right - 220, cx - 20))),
+            int(max(top + 90, bottom - int((bottom - top) * 0.44))),
+        )
+        return {
+            "rect": (int(left), int(top), int(right - left), int(bottom - top)),
+            "focus": focus,
+            "hp_bar": (int(x0), int(y0), int(bw), int(bh)),
+        }
+    except Exception:
+        return None
+
+
+def detect_channel_dialog_cv(img, region=None):
+    """
+    Detecta la ventana CHANNEL CHANGE (5x7, CH.1..CH.31), el canal cian activo
+    (resiliente a compresión de Chrome Remote Desktop, midiendo exactamente las 7 bandas
+    horizontales de botones) y la posición del botón azul [Change Channel].
+    """
+    if not CV_AVAILABLE:
+        return None
+    try:
+        bgr = to_bgr(img)
+        if bgr is None:
+            return None
+        h, w = bgr.shape[:2]
+        rx0, ry0, rx1, ry1 = region if region else (0, 0, w, h)
+        rx0, ry0 = max(0, int(rx0)), max(0, int(ry0))
+        rx1, ry1 = min(w, int(rx1)), min(h, int(ry1))
+        roi = bgr[ry0:ry1, rx0:rx1]
+        rh, rw = roi.shape[:2]
+        if rw < 150 or rh < 80:
+            return None
+
+        b, g, r = cv2.split(roi)
+        bi, ri = b.astype(np.int16), r.astype(np.int16)
+        cyan = ((b > 148) & (g > 122) & (r < 115) & ((bi - ri) > 52)).astype(np.uint8) * 255
+        closed = cv2.morphologyEx(cyan, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_RECT, (11, 5)))
+        num, _lbl, stats, _cen = cv2.connectedComponentsWithStats(closed, connectivity=8)
+
+        mn = np.minimum(np.minimum(r, g), b)
+        mx = np.maximum(np.maximum(r, g), b)
+        panel_mask = ((b > 145) & (g > 118) & (r < 118) & ((bi - ri) > 45)) | ((mn > 175) & ((mx - mn) < 35))
+        btn_interior_mask = ((mn > 218) & ((mx - mn) < 28)) | (cyan > 0)
+
+        for i in range(1, num):
+            x0, y0, bw, bh, area = stats[i]
+            if not (28 <= bw <= 165 and 8 <= bh <= 52 and 1.4 <= (bw / max(1, bh)) <= 7.2 and area >= 220):
+                continue
+            cx, cy = x0 + bw // 2, y0 + bh // 2
+            ya, yb = max(0, cy - 30), min(rh, cy + 30)
+            col_ratios = panel_mask[ya:yb, :].mean(axis=0)
+            pl = cx
+            while pl > 0 and col_ratios[pl - 1] >= 0.45:
+                pl -= 1
+            pr = cx
+            while pr < rw - 1 and col_ratios[pr + 1] >= 0.45:
+                pr += 1
+            pw = pr - pl + 1
+            if pw < 155 or pw > 640:
+                continue
+
+            row_ratios = panel_mask[:, pl:pr + 1].mean(axis=1)
+            pt = cy
+            while pt > 0 and row_ratios[pt - 1] >= 0.55:
+                pt -= 1
+            pb = cy
+            while pb < rh - 1 and row_ratios[pb + 1] >= 0.55:
+                pb += 1
+            ph = pb - pt + 1
+            if ph < 85 or ph > 420:
+                continue
+
+            col_f = (cx - pl) / max(1.0, pw)
+            col = max(0, min(4, int(col_f * 5)))
+
+            # Medir exactamente las 7 bandas horizontales de botones (excluyendo header 'Scania')
+            ix0 = min(pr, pl + 6)
+            ix1 = max(ix0 + 1, pr - 6)
+            btn_row_frac = btn_interior_mask[pt:pb + 1, ix0:ix1].mean(axis=1)
+            raw_bands = []
+            in_band = False
+            b_start = 0
+            for off, frac in enumerate(btn_row_frac):
+                if frac >= 0.45:
+                    if not in_band:
+                        b_start = pt + off
+                        in_band = True
+                elif in_band:
+                    if (pt + off - b_start) >= 5:
+                        raw_bands.append((b_start, pt + off - 1))
+                    in_band = False
+            if in_band and (pb + 1 - b_start) >= 5:
+                raw_bands.append((b_start, pb))
+
+            if len(raw_bands) >= 7:
+                btn_bands = raw_bands[-7:]
+                row_centers = [(b0 + b1) / 2.0 for b0, b1 in btn_bands]
+                row = min(range(7), key=lambda r_idx: abs(row_centers[r_idx] - cy))
+                ch1_y = int(round(ry0 + row_centers[0]))
+                ch30_y = int(round(ry0 + row_centers[5]))
+            else:
+                # Guardia anti-falso-positivo (ej. páginas web claras detrás de MapleCast):
+                # exigir al menos 4 bandas de botones O divisores verticales oscuros reales en 5 columnas
+                ratio_wh = pw / max(1.0, ph)
+                if not (1.4 <= ratio_wh <= 3.8):
+                    continue
+                found_div_top = False
+                found_div_bot = False
+                if (ph / max(1.0, pw)) > 0.52:
+                    divs = [pl + int(pw * f) for f in (0.20, 0.40, 0.60, 0.80)]
+                    centers = [pl + int(pw * f) for f in (0.10, 0.30, 0.50, 0.70, 0.90)]
+                    grid_top = pt
+                    for yy in range(pt, min(pb - 70, pt + int(ph * 0.35))):
+                        c_bright = sum(1 for xx in centers if mn[yy, xx] > 205 or cyan[yy, xx] > 0)
+                        if c_bright >= 4:
+                            d_hits = sum(1 for dx in divs if mn[yy, max(pl, dx - 4):min(pr + 1, dx + 5)].min() < 200)
+                            if d_hits >= 3:
+                                grid_top = yy
+                                found_div_top = True
+                                break
+                    grid_bot = pb
+                    for yy in range(pb, max(grid_top + 65, pb - int(ph * 0.20)), -1):
+                        if sum(1 for xx in centers if mn[yy, xx] > 205 or cyan[yy, xx] > 0) >= 4:
+                            grid_bot = yy
+                            found_div_bot = True
+                            break
+                else:
+                    grid_top, grid_bot = pt, pb
+                if len(raw_bands) < 4 and not (found_div_top and found_div_bot):
+                    continue
+                gh = max(1.0, grid_bot - grid_top)
+                row_f = (cy - grid_top) / gh
+                row = max(0, min(6, int(row_f * 7)))
+                ch1_y = int(round(ry0 + grid_top + gh * (0.5 / 7.0)))
+                ch30_y = int(round(ry0 + grid_top + gh * (5.5 / 7.0)))
+
+            # Medir exactamente las 5 columnas de botones (evita desfase en CH. 1/6/11/16/21/26/31)
+            ry_a = pt + int(ph * 0.22)
+            ry_b = min(pb + 1, pt + int(ph * 0.84))
+            raw_cols = []
+            if ry_b > ry_a + 10:
+                col_frac = btn_interior_mask[ry_a:ry_b, pl:pr + 1].mean(axis=0)
+                in_col = False
+                c_start = 0
+                for off, frac in enumerate(col_frac):
+                    if frac >= 0.35:
+                        if not in_col:
+                            c_start = pl + off
+                            in_col = True
+                    elif in_col:
+                        if (pl + off - c_start) >= 18:
+                            raw_cols.append((c_start, pl + off - 1))
+                        in_col = False
+                if in_col and (pr + 1 - c_start) >= 18:
+                    raw_cols.append((c_start, pr))
+
+            if len(raw_cols) == 5:
+                col_centers = [(c0 + c1) / 2.0 for c0, c1 in raw_cols]
+                col = min(range(5), key=lambda c_idx: abs(col_centers[c_idx] - cx))
+                ch1_x = int(round(rx0 + col_centers[0]))
+                ch30_x = int(round(rx0 + col_centers[4]))
+            else:
+                ch1_x = int(round(rx0 + pl + pw * 0.112))
+                ch30_x = int(round(rx0 + pl + pw * 0.888))
+
+            ch = 31 if (row == 6 and col == 0) else (row * 5 + col + 1)
+            if not (1 <= ch <= 31):
+                continue
+
+            change_btn = None
+            cb_y0 = min(rh - 1, pb + 2)
+            cb_y1 = min(rh, pb + max(16, int(ph * 0.14)))
+            cb_x0 = pl + int(pw * 0.24)
+            cb_x1 = pl + int(pw * 0.56)
+            if cb_y1 > cb_y0 + 4 and cb_x1 > cb_x0 + 16:
+                sub_b = b[cb_y0:cb_y1, cb_x0:cb_x1]
+                sub_g = g[cb_y0:cb_y1, cb_x0:cb_x1]
+                sub_r = r[cb_y0:cb_y1, cb_x0:cb_x1]
+                btn_m = (
+                    (sub_b > 135) & (sub_g > 100) & (sub_r < 100)
+                    & ((sub_b.astype(np.int16) - sub_r.astype(np.int16)) > 45)
+                )
+                ys_b, xs_b = np.where(btn_m)
+                if len(xs_b) >= 30:
+                    change_btn = (int(rx0 + cb_x0 + xs_b.mean()), int(ry0 + cb_y0 + ys_b.mean()))
+            if change_btn is None:
+                change_btn = (
+                    int(round(rx0 + pl + pw * 0.404)),
+                    int(round(ry0 + pb + max(7, int(ph * 0.065)))),
+                )
+            cancel_btn = (int(round(rx0 + pl + pw * 0.596)), int(change_btn[1]))
+
+            return {
+                "ch": int(ch),
+                "row": int(row),
+                "col": int(col),
+                "ch1": (int(ch1_x), int(ch1_y)),
+                "ch30": (int(ch30_x), int(ch30_y)),
+                "panel": (int(rx0 + pl), int(ry0 + pt), int(rx0 + pr), int(ry0 + pb)),
+                "change_btn": change_btn,
+                "cancel_btn": cancel_btn,
+            }
+        return None
+    except Exception:
+        return None
+
+
+def detect_go_now_cv(img):
+    """Detecta el panel flotante [Stop Route] | [Go Now] usando OpenCV."""
+    if not CV_AVAILABLE:
+        return None
+    try:
+        bgr = to_bgr(img)
+        if bgr is None:
+            return None
+        h, w = bgr.shape[:2]
+        if w < 120 or h < 70:
+            return None
+        b, g, r = cv2.split(bgr)
+        mask = (
+            (r > 115) & (g > 135) & (b < 60)
+            & ((g.astype(np.int16) - b.astype(np.int16)) > 95)
+            & ((g.astype(np.int16) - r.astype(np.int16)) >= -5)
+        )
+        mask[:44, :] = False
+        mask[h - 4:, :] = False
+        mask[:, :44] = False
+        mask[:, w - 6:] = False
+        m_u8 = mask.astype(np.uint8) * 255
+        closed = cv2.morphologyEx(m_u8, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_RECT, (25, 3)))
+        num, _lbl, stats, _cen = cv2.connectedComponentsWithStats(closed, connectivity=8)
+
+        for i in range(1, num):
+            x0, y0, bw, bh, area = stats[i]
+            if not (34 <= bw <= 92 and 8 <= bh <= 28 and area >= 240):
+                continue
+            x1, y1 = x0 + bw - 1, y0 + bh - 1
+            top_r = mask[y0:min(h, y0 + 2), x0 + 3:max(x0 + 4, x1 - 3)].mean()
+            bot_r = mask[max(0, y1 - 1):y1 + 1, x0 + 3:max(x0 + 4, x1 - 3)].mean()
+            if top_r < 0.45 or bot_r < 0.45:
+                continue
+
+            bx0, bx1 = max(0, x0 - 70), min(w, x1 + 6)
+            by0, by1 = max(0, y0 - 24), max(1, y0 - 6)
+            if bx1 - bx0 < 75 or by1 - by0 < 10:
+                continue
+            sub = bgr[by0:by1, bx0:bx1]
+            sb, sg, sr = sub[:, :, 0], sub[:, :, 1], sub[:, :, 2]
+            diff_br = sb.astype(np.int16) - sr.astype(np.int16)
+            dark_r = ((sr >= 18) & (sr <= 68) & (sg >= 24) & (sg <= 78) & (sb >= 28) & (sb <= 88) & (diff_br >= -5) & (diff_br <= 28)).mean()
+            if dark_r < 0.72:
+                continue
+
+            def _mid_gray_ratio(y_a, y_b):
+                ya, yb = max(0, int(y_a)), max(1, int(y_b))
+                if (yb - ya) < 8:
+                    return 0.0
+                sm = bgr[ya:yb, bx0 + 6:max(bx0 + 7, bx1 - 6)]
+                if sm.size == 0:
+                    return 0.0
+                mb, mg, mr = sm[:, :, 0], sm[:, :, 1], sm[:, :, 2]
+                return float(((mr >= 55) & (mr <= 145) & (mg >= 62) & (mg <= 155) & (mb >= 68) & (mb <= 165) & (np.abs(mr.astype(np.int16) - mb.astype(np.int16)) <= 30)).mean())
+
+            mid_r = max(_mid_gray_ratio(y0 - 44, y0 - 30), _mid_gray_ratio(y0 - 36, y0 - 22))
+            if mid_r < 0.38:
+                continue
+
+            sx0, sx1 = max(0, x0 - 60), max(1, x0 - 8)
+            sub_l = bgr[y0 + 1:min(h, y1), sx0:sx1]
+            if sub_l.size == 0:
+                continue
+            lb_, lg_, lr_ = sub_l[:, :, 0], sub_l[:, :, 1], sub_l[:, :, 2]
+            is_cyan = (lb_ > 140) & (lg_ > 120) & (lr_ < 95)
+            slate_l = ((lr_ < 185) & (lg_ < 190) & (lb_ < 195) & (np.abs(lr_.astype(np.int16) - lb_.astype(np.int16)) <= 30) & (~is_cyan)).mean()
+            if slate_l < 0.60:
+                continue
+
+            return (int(x0 + bw // 2), int(y0 + bh // 2))
+        return None
+    except Exception:
+        return None
+
+
+def detect_teleport_confirm_cv(img):
+    """Detecta el modal 'Will you teleport to this map?' con OpenCV (inmune a océanos cian)."""
+    if not CV_AVAILABLE:
+        return None
+    try:
+        bgr = to_bgr(img)
+        if bgr is None:
+            return None
+        h, w = bgr.shape[:2]
+        if w < 150 or h < 120:
+            return None
+        b, g, r = cv2.split(bgr)
+        gi, ri, bi = g.astype(np.int16), r.astype(np.int16), b.astype(np.int16)
+        # Botón verde oliva [Confirm]: exigir g >= r - 4 para jamás fusionarse con fondos dorados/amarillos (r > g)
+        mask = (
+            (r > 95) & (g > 120) & (b < 85)
+            & ((gi - bi) > 60)
+            & ((gi - ri) >= -4)
+            & ((gi - ri) < 42)
+        )
+        mask[:50, :] = False
+        mask[h - 10:, :] = False
+        mask[:, :20] = False
+        mask[:, w - 50:] = False
+        m_u8 = mask.astype(np.uint8) * 255
+        closed = cv2.morphologyEx(m_u8, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_RECT, (15, 3)))
+        num, _lbl, stats, _cen = cv2.connectedComponentsWithStats(closed, connectivity=8)
+
+        for i in range(1, num):
+            x0, y0, bw, bh, area = stats[i]
+            if not (28 <= bw <= 115 and 10 <= bh <= 40 and area >= 220):
+                continue
+            x1, y1 = x0 + bw - 1, y0 + bh - 1
+            # Franja blanca inferior izquierda proporcional al ancho del botón [Confirm]
+            wl = max(10, int(round(bw * 0.45)))
+            sub_w = bgr[max(0, y0 - 2):min(h, y1 + 2), max(0, x0 - wl):max(1, x0 - 3)]
+            if sub_w.size == 0:
+                continue
+            if ((sub_w[:, :, 2] > 200) & (sub_w[:, :, 1] > 200) & (sub_w[:, :, 0] > 195)).mean() < 0.55:
+                continue
+
+            # Botón gris [Cancel] a la derecha proporcional al ancho del botón [Confirm]
+            gr_l = max(4, int(round(bw * 0.10)))
+            gr_r = max(24, int(round(bw * 0.95)))
+            sub_g = bgr[y0:min(h, y1 + 1), min(w - 1, x1 + gr_l):min(w, x1 + gr_r)]
+            if sub_g.size == 0:
+                continue
+            gb, gg, gr = sub_g[:, :, 0], sub_g[:, :, 1], sub_g[:, :, 2]
+            if ((gr >= 110) & (gr <= 200) & (np.abs(gr.astype(np.int16) - gg.astype(np.int16)) < 18) & (np.abs(gg.astype(np.int16) - gb.astype(np.int16)) < 18)).mean() < 0.30:
+                continue
+
+            # Encabezado cian superior proporcional al alto/ancho del botón [Confirm]
+            cy_top = max(28, int(round(bh * 2.4)))
+            cy_bot = max(8, int(round(bh * 0.6)))
+            sub_c = bgr[max(0, y0 - cy_top):max(1, y0 - cy_bot), max(0, x0 - int(round(bw * 0.4))):min(w, x1 + int(round(bw * 1.25)))]
+            if sub_c.size == 0:
+                continue
+            cb, cg, cr = sub_c[:, :, 0], sub_c[:, :, 1], sub_c[:, :, 2]
+            if ((cb > 145) & (cg > 120) & (cr < 100)).mean() < 0.45:
+                continue
+
+            return (int(x0 + bw // 2), int(y0 + bh // 2))
+        return None
+    except Exception:
+        return None
+
+
+def detect_already_in_area_cv(img):
+    """Detecta el popup cian 'The area you are currently in.' con UN solo botón oliva centrado [Confirm]."""
+    if not CV_AVAILABLE:
+        return None
+    try:
+        bgr = to_bgr(img)
+        if bgr is None:
+            return None
+        h, w = bgr.shape[:2]
+        if w < 150 or h < 120:
+            return None
+        b, g, r = cv2.split(bgr)
+        mask = (
+            (r > 110) & (g > 125) & (b < 75)
+            & ((g.astype(np.int16) - b.astype(np.int16)) > 65)
+            & (np.abs(g.astype(np.int16) - r.astype(np.int16)) < 38)
+        )
+        mask[:60, :] = False
+        mask[h - 10:, :] = False
+        mask[:, :30] = False
+        mask[:, w - 70:] = False
+        m_u8 = mask.astype(np.uint8) * 255
+        closed = cv2.morphologyEx(m_u8, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_RECT, (23, 9)))
+        num, _lbl, stats, _cen = cv2.connectedComponentsWithStats(closed, connectivity=8)
+
+        for i in range(1, num):
+            x0, y0, bw, bh, area = stats[i]
+            if not (32 <= bw <= 88 and 10 <= bh <= 34 and area >= 300):
+                continue
+            x1, y1 = x0 + bw - 1, y0 + bh - 1
+            sub_wl = bgr[max(0, y0 - 4):min(h, y1 + 2), max(0, x0 - 38):max(1, x0 - 5)]
+            sub_wr = bgr[max(0, y0 - 4):min(h, y1 + 2), min(w - 1, x1 + 5):min(w, x1 + 38)]
+            if sub_wl.size == 0 or sub_wr.size == 0:
+                continue
+            wl = float(((sub_wl[:, :, 2] > 205) & (sub_wl[:, :, 1] > 205) & (sub_wl[:, :, 0] > 200)).mean())
+            wr = float(((sub_wr[:, :, 2] > 205) & (sub_wr[:, :, 1] > 205) & (sub_wr[:, :, 0] > 200)).mean())
+            if wl < 0.55 or wr < 0.60:
+                continue
+
+            # Distinguir del modal [Confirm] [Cancel]: aquí NO hay botón gris [Cancel] a la derecha
+            sub_g = bgr[y0:min(h, y1 + 1), min(w - 1, x1 + 8):min(w, x1 + 60)]
+            if sub_g.size > 0:
+                gb, gg, gr = sub_g[:, :, 0], sub_g[:, :, 1], sub_g[:, :, 2]
+                cancel_r = float(((gr >= 115) & (gr <= 195) & (np.abs(gr.astype(np.int16) - gg.astype(np.int16)) < 16) & (np.abs(gg.astype(np.int16) - gb.astype(np.int16)) < 16)).mean())
+                if cancel_r >= 0.15:
+                    continue
+
+            sub_c = bgr[max(0, y0 - 54):max(1, y0 - 14), max(0, x0 - 55):min(w, x1 + 55)]
+            if sub_c.size == 0:
+                continue
+            cb, cg, cr = sub_c[:, :, 0], sub_c[:, :, 1], sub_c[:, :, 2]
+            if float(((cb > 150) & (cg > 125) & (cr < 95)).mean()) < 0.45:
+                continue
+
+            return (int(x0 + bw // 2), int(y0 + bh // 2))
+        return None
+    except Exception:
+        return None
+
+
+def detect_death_dialog_cv(img, region=None):
+    """Detecta el popup cian de muerte/revive ('Click OK... to revive') usando OpenCV."""
+    if not CV_AVAILABLE:
+        return None
+    try:
+        bgr = to_bgr(img)
+        if bgr is None:
+            return None
+        h, w = bgr.shape[:2]
+        rx0, ry0, rx1, ry1 = region if region else (0, 0, w, h)
+        rx0, ry0 = max(0, int(rx0)), max(0, int(ry0))
+        rx1, ry1 = min(w, int(rx1)), min(h, int(ry1))
+        roi = bgr[ry0:ry1, rx0:rx1]
+        rh, rw = roi.shape[:2]
+        if rw < 180 or rh < 110:
+            return None
+
+        b, g, r = cv2.split(roi)
+        olive = (
+            (r > 120) & (g > 130) & (b < 85)
+            & ((g.astype(np.int16) - b.astype(np.int16)) > 55)
+            & (np.abs(g.astype(np.int16) - r.astype(np.int16)) < 45)
+        ).astype(np.uint8) * 255
+        closed = cv2.morphologyEx(olive, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_RECT, (17, 7)))
+        num, _lbl, stats, _cen = cv2.connectedComponentsWithStats(closed, connectivity=8)
+
+        diff_br = b.astype(np.int16) - r.astype(np.int16)
+        cyan = (b > 130) & (g > 105) & (r < 80) & (diff_br > 65)
+        dark_teal = (b > 85) & (g > 60) & (r < 70) & (diff_br > 35) & (b < 175)
+
+        for i in range(1, num):
+            x0, y0, bw, bh, area = stats[i]
+            if not (36 <= bw <= 92 and 10 <= bh <= 36 and area >= 280):
+                continue
+            x1 = x0 + bw - 1
+            cx, cy = int(x0 + bw // 2), int(y0 + bh // 2)
+
+            # Guardia 1: ambos flancos del botón OK son cian
+            l_band = cyan[cy, max(0, x0 - 70):max(1, x0 - 16)]
+            r_band = cyan[cy, min(rw - 1, x1 + 16):min(rw, x1 + 70)]
+            if l_band.size < 10 or r_band.size < 10:
+                continue
+            if l_band.mean() < 0.50 or r_band.mean() < 0.50:
+                continue
+
+            # Guardia 2: cuerpo grande azul/cian arriba (dy=80..104)
+            ty0, ty1 = max(0, cy - 104), max(1, cy - 78)
+            tx0, tx1 = max(0, cx - 95), min(rw, cx + 95)
+            if (ty1 - ty0) < 10 or (tx1 - tx0) < 40:
+                continue
+            if cyan[ty0:ty1, tx0:tx1].mean() < 0.35:
+                continue
+
+            # Guardia 3: banda interior azul oscura (penalty box) a dy=36..56
+            by0, by1 = max(0, cy - 56), max(1, cy - 36)
+            bx0, bx1 = max(0, cx - 100), min(rw, cx + 100)
+            if (by1 - by0) < 8 or dark_teal[by0:by1, bx0:bx1].mean() < 0.35:
+                continue
+
+            return (rx0 + cx, ry0 + cy)
+        return None
+    except Exception:
+        return None
+
+
+def _find_first_green_result_y(roi, cl, cr, card_top):
+    """Ubica el centro Y del primer ícono verde de resultado debajo del panel SEARCH."""
+    rh, rw = roi.shape[:2]
+    ry_a = min(rh - 1, max(0, int(card_top + 66)))
+    ry_b = min(rh, max(ry_a + 1, int(card_top + 168)))
+    rx_a = max(0, int(cl + 2))
+    rx_b = min(rw, max(rx_a + 1, int(cl + int((cr - cl) * 0.42))))
+    if (ry_b - ry_a) < 8 or (rx_b - rx_a) < 8:
+        return (int(card_top + 86), False)
+    sub = roi[ry_a:ry_b, rx_a:rx_b]
+    sb, sg, sr = sub[:, :, 0].astype(np.int16), sub[:, :, 1].astype(np.int16), sub[:, :, 2].astype(np.int16)
+    gmask = (sg > 145) & ((sg - sb) > 35) & ((sg - sr) > 15)
+    row_cnt = gmask.sum(axis=1)
+    run_start = None
+    for off, cnt in enumerate(row_cnt):
+        if cnt >= 3:
+            if run_start is None:
+                run_start = off
+        else:
+            if run_start is not None:
+                if (off - run_start) >= 3:
+                    return (int(round(ry_a + (run_start + off - 1) / 2.0)), True)
+                run_start = None
+    if run_start is not None and (len(row_cnt) - run_start) >= 3:
+        return (int(round(ry_a + (run_start + len(row_cnt) - 1) / 2.0)), True)
+    return (int(card_top + 86), False)
+
+
+def detect_world_map_search_cv(img, region=None):
+    """
+    Auto-localiza el panel SEARCH del World Map en 2 etapas:
+      1) Anclado en el título amarillo 'SEARCH'.
+      2) Respaldo estructural (caja blanca + barra gris 'All' + fila blanca 'Level Range' + resultados oscuros),
+         útil cuando el título superior está recortado o tenue.
+    Además detecta la fila Y del primer resultado verde en vivo si existe.
+    """
+    if not CV_AVAILABLE:
+        return None
+    try:
+        bgr = to_bgr(img)
+        if bgr is None:
+            return None
+        h, w = bgr.shape[:2]
+        if w < 120 or h < 140:
+            return None
+        rx0, ry0, rx1, ry1 = region if region else (0, 0, w, h)
+        rx0, ry0 = max(0, int(rx0)), max(0, int(ry0))
+        rx1, ry1 = min(w, int(rx1)), min(h, int(ry1))
+        roi = bgr[ry0:ry1, rx0:rx1]
+        rh, rw = roi.shape[:2]
+        if rw < 100 or rh < 120:
+            return None
+
+        b, g, r = cv2.split(roi)
+        gi, bi, ri = g.astype(np.int16), b.astype(np.int16), r.astype(np.int16)
+        dark_slate = (r < 110) & (g < 120) & (b < 130) & (np.abs(ri - bi) < 35)
+        white = (r > 210) & (g > 210) & (b > 210)
+        gray_all = (r >= 125) & (r <= 210) & (g >= 130) & (g <= 215) & (b >= 135) & (b <= 220) & (np.abs(ri - bi) < 25)
+
+        # Etapa 1: ancla en título amarillo 'SEARCH'
+        yt = ((r > 125) & (g > 130) & (b < 95) & ((gi - bi) > 55)).astype(np.uint8) * 255
+        closed = cv2.morphologyEx(yt, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_RECT, (11, 3)))
+        num, _lbl, stats, _cen = cv2.connectedComponentsWithStats(closed, connectivity=8)
+
+        for i in range(1, num):
+            x0, y0, bw, bh, area = stats[i]
+            if not (18 <= bw <= 85 and 4 <= bh <= 22 and area >= 65):
+                continue
+            cy_probe = min(rh - 1, y0 + bh + 16)
+            if cy_probe + 100 > rh:
+                continue
+            probe_band = white[max(0, y0 + bh + 4):min(rh, y0 + bh + 28), x0:min(rw, x0 + bw)]
+            if probe_band.size == 0 or probe_band.mean() < 0.45:
+                continue
+
+            in_y0, in_y1 = max(0, y0 + bh + 8), min(rh, y0 + bh + 26)
+            col_w = white[in_y0:in_y1, :].mean(axis=0)
+            cx_start = min(rw - 1, max(0, x0 + bw // 2))
+            cl = cx_start
+            while cl > 0 and col_w[cl - 1] >= 0.35:
+                cl -= 1
+            cr = cx_start
+            while cr < rw - 1 and col_w[cr + 1] >= 0.35:
+                cr += 1
+            if not (82 <= (cr - cl + 1) <= 195):
+                continue
+
+            card_top = cy_probe
+            for yy in range(max(0, y0 + bh), cy_probe + 1):
+                if white[yy, cl + 6:max(cl + 7, cr - 6)].mean() >= 0.65:
+                    card_top = yy
+                    break
+
+            hy0, hy1 = max(0, card_top - 18), max(1, card_top - 4)
+            if dark_slate[hy0:hy1, cl + 2:max(cl + 3, cr - 2)].mean() < 0.45:
+                continue
+
+            by0, by1 = min(rh - 1, card_top + 96), min(rh, card_top + 132)
+            if (by1 - by0) < 20 or dark_slate[by0:by1, cl + 8:max(cl + 9, cr - 8)].mean() < 0.60:
+                continue
+
+            ay0, ay1 = min(rh - 1, card_top + 28), min(rh, card_top + 42)
+            if (ay1 - ay0) < 6 or gray_all[ay0:ay1, cl + 12:max(cl + 13, cr - 12)].mean() < 0.35:
+                continue
+
+            res_y, has_res = _find_first_green_result_y(roi, cl, cr, card_top)
+            sx = rx0 + (cl + cr) // 2
+            return {
+                "search": (int(sx), int(ry0 + card_top + 16)),
+                "result": (int(sx), int(ry0 + res_y)),
+                "panel_left": int(rx0 + cl),
+                "card": (int(rx0 + cl), int(ry0 + card_top), int(rx0 + cr), int(ry0 + card_top + 69)),
+                "has_results": bool(has_res),
+            }
+
+        # Etapa 2: respaldo estructural independiente del título (para bordes recortados o tenues)
+        # El panel SEARCH completo puede salir unido por sus bordes blancos (bh ~ 48..95)
+        # o separado como caja blanca de texto (bh ~ 12..34).
+        w_u8 = white.astype(np.uint8) * 255
+        w_closed = cv2.morphologyEx(w_u8, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_RECT, (7, 1)))
+        num_w, _lw, stats_w, _cw = cv2.connectedComponentsWithStats(w_closed, connectivity=8)
+        for i in range(1, num_w):
+            x0, y0, bw, bh, area = stats_w[i]
+            if not (82 <= bw <= 195 and 12 <= bh <= 95):
+                continue
+            if area < bw * bh * 0.48:
+                continue
+            cl, cr = int(x0), int(x0 + bw - 1)
+            in_top, in_bot = int(y0), int(y0 + bh - 1)
+            ix0, ix1 = cl + 6, max(cl + 7, cr - 6)
+
+            if bh >= 48:
+                # Tarjeta SEARCH completa unida: blanco arriba -> barra gris 'All' -> blanco 'Level Range' -> oscuro abajo
+                t_a, t_b = in_top, in_top + int(bh * 0.36)
+                m_a, m_b = in_top + int(bh * 0.38), in_top + int(bh * 0.63)
+                l_a, l_b = in_top + int(bh * 0.64), in_bot
+                d_a, d_b = min(rh - 1, in_bot + 5), min(rh, in_bot + 60)
+                if (t_b - t_a) < 8 or (m_b - m_a) < 8 or (l_b - l_a) < 10 or (d_b - d_a) < 18:
+                    continue
+                if float(white[t_a:t_b, ix0:ix1].mean()) < 0.55:
+                    continue
+                if float(gray_all[m_a:m_b, ix0:ix1].mean()) < 0.55:
+                    continue
+                if float(white[l_a:l_b, ix0:ix1].mean()) < 0.55:
+                    continue
+                if float(dark_slate[d_a:d_b, ix0:ix1].mean()) < 0.65:
+                    continue
+                res_y, has_res = _find_first_green_result_y(roi, cl, cr, in_top)
+                sx = rx0 + (cl + cr) // 2
+                sy = ry0 + (t_a + t_b) // 2
+                return {
+                    "search": (int(sx), int(sy)),
+                    "result": (int(sx), int(ry0 + res_y)),
+                    "panel_left": int(rx0 + cl),
+                    "card": (int(rx0 + cl), int(ry0 + in_top), int(rx0 + cr), int(ry0 + in_bot)),
+                    "has_results": bool(has_res),
+                }
+            elif bh <= 34:
+                # Caja blanca de texto separada
+                ay0, ay1 = min(rh - 1, in_bot + 2), min(rh, in_bot + 20)
+                ly0, ly1 = min(rh - 1, in_bot + 20), min(rh, in_bot + 50)
+                by0, by1 = min(rh - 1, in_bot + 62), min(rh, in_bot + 118)
+                if (ay1 - ay0) < 6 or (ly1 - ly0) < 12 or (by1 - by0) < 18:
+                    continue
+                if float(gray_all[ay0:ay1, cl + 8:max(cl + 9, cr - 8)].mean()) < 0.42:
+                    continue
+                if float(white[ly0:ly1, cl + 4:max(cl + 5, cr - 4)].mean()) < 0.45:
+                    continue
+                if float(dark_slate[by0:by1, cl + 8:max(cl + 9, cr - 8)].mean()) < 0.62:
+                    continue
+                res_y, has_res = _find_first_green_result_y(roi, cl, cr, in_top)
+                sx = rx0 + (cl + cr) // 2
+                return {
+                    "search": (int(sx), int(ry0 + (in_top + in_bot) // 2)),
+                    "result": (int(sx), int(ry0 + res_y)),
+                    "panel_left": int(rx0 + cl),
+                    "card": (int(rx0 + cl), int(ry0 + in_top), int(rx0 + cr), int(ry0 + in_top + 69)),
+                    "has_results": bool(has_res),
+                }
+        return None
+    except Exception:
+        return None
+
+
+def detect_blocking_system_popup_cv(img):
+    """
+    Detecta un aviso cian/azul bloqueante de MapleStory (no es muerte, teleport ni canales),
+    como mensajes de error/cooldown al intentar cambiar de canal o mapa.
+    Devuelve (btn_x, btn_y) para cerrarlo, o None.
+    """
+    if not CV_AVAILABLE:
+        return None
+    try:
+        bgr = to_bgr(img)
+        if bgr is None:
+            return None
+        h, w = bgr.shape[:2]
+        if w < 220 or h < 140:
+            return None
+        b, g, r = cv2.split(bgr)
+        cyan = ((b > 150) & (g > 120) & (r < 95)).astype(np.uint8) * 255
+        closed = cv2.morphologyEx(cyan, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_RECT, (15, 11)))
+        num, _lbl, stats, _cen = cv2.connectedComponentsWithStats(closed, connectivity=8)
+
+        for i in range(1, num):
+            x0, y0, bw, bh, area = stats[i]
+            if not (160 <= bw <= 380 and 55 <= bh <= 185):
+                continue
+            fill = area / max(1.0, bw * bh)
+            if fill < 0.55:
+                continue
+            # Buscar botón oliva [OK]/[Confirm] dentro de la parte baja o franja blanca justo debajo
+            bx0, bx1 = max(0, x0 + 8), min(w, x0 + bw - 8)
+            by0, by1 = min(h - 1, y0 + int(bh * 0.55)), min(h, y0 + bh + 40)
+            if (by1 - by0) < 12 or (bx1 - bx0) < 40:
+                continue
+            sub = bgr[by0:by1, bx0:bx1]
+            sb, sg, sr = sub[:, :, 0], sub[:, :, 1], sub[:, :, 2]
+            olive_m = (sr > 115) & (sg > 125) & (sb < 80) & ((sg.astype(np.int16) - sb.astype(np.int16)) > 60)
+            ys_o, xs_o = np.where(olive_m)
+            if len(xs_o) >= 120:
+                return (int(bx0 + xs_o.mean()), int(by0 + ys_o.mean()))
+        return None
+    except Exception:
+        return None
+
+
+def detect_escape_menu_cv(img):
+    """
+    Detecta el MENU de Escape de MapleStory (fila horizontal de pestañas cian
+    Character|Item|Battle|Adventure|Community|Events|Other sobre el panel gris claro),
+    usando cierre SOLO horizontal para no fusionarse verticalmente con el badge 'Scania-Channel'.
+    """
+    if not CV_AVAILABLE:
+        return None
+    try:
+        bgr = to_bgr(img)
+        if bgr is None:
+            return None
+        h, w = bgr.shape[:2]
+        if w < 480 or h < 220:
+            return None
+        b, g, r = cv2.split(bgr)
+        bi, ri = b.astype(np.int16), r.astype(np.int16)
+        cyan = ((b > 145) & (g > 130) & (r < 135) & ((bi - ri) > 50)).astype(np.uint8) * 255
+        h_closed = cv2.morphologyEx(cyan, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_RECT, (25, 1)))
+
+        qual_rows = []
+        row_sums = (h_closed > 0).sum(axis=1)
+        max_y = max(0, h - 100)
+        for y in range(max_y):
+            if row_sums[y] < 380:
+                continue
+            xs = np.flatnonzero(h_closed[y])
+            if len(xs) < 380:
+                continue
+            splits = np.where(np.diff(xs) > 1)[0]
+            starts = np.r_[0, splits + 1]
+            ends = np.r_[splits, len(xs) - 1]
+            best_w = 0
+            best_pair = None
+            for s_i, e_i in zip(starts, ends):
+                x0, x1 = int(xs[s_i]), int(xs[e_i])
+                rw = x1 - x0 + 1
+                if rw >= 380 and rw > best_w:
+                    best_w = rw
+                    best_pair = (x0, x1)
+            if best_pair is not None:
+                qual_rows.append((y, best_pair[0], best_pair[1]))
+
+        if not qual_rows:
+            return None
+
+        bands = []
+        cur_band = [qual_rows[0]]
+        for item in qual_rows[1:]:
+            if item[0] == cur_band[-1][0] + 1:
+                cur_band.append(item)
+            else:
+                bands.append(cur_band)
+                cur_band = [item]
+        bands.append(cur_band)
+
+        for band in bands:
+            y0, y1 = band[0][0], band[-1][0]
+            bh = y1 - y0 + 1
+            if not (10 <= bh <= 46):
+                continue
+            x0 = int(round(float(np.median([t[1] for t in band]))))
+            x1 = int(round(float(np.median([t[2] for t in band]))))
+            if (x1 - x0 + 1) < 380:
+                continue
+            py0, py1 = min(h - 1, y1 + 4), min(h, y1 + 120)
+            if (py1 - py0) < 40:
+                continue
+            sub = bgr[py0:py1, x0:min(w, x1 + 1)]
+            sb, sg, sr = sub[:, :, 0], sub[:, :, 1], sub[:, :, 2]
+            mn = np.minimum(np.minimum(sr, sg), sb)
+            mx = np.maximum(np.maximum(sr, sg), sb)
+            lg = float(((mn > 150) & ((mx - mn) < 55)).mean())
+            bright = float((mn > 150).mean())
+            if lg >= 0.55 and bright >= 0.60:
+                return (int(x0), int(y0), int(x1), int(py1))
+        return None
+    except Exception:
+        return None
+
+
+def detect_maple_titlebar_cv(img):
+    """
+    Localiza la barra de título blanca de la ventana MapleStory (con ícono naranja
+    de hoja Maple a la izquierda e interior oscuro del juego debajo).
+    Devuelve (client_x, client_y, client_w) o None.
+    """
+    if not CV_AVAILABLE:
+        return None
+    try:
+        bgr = to_bgr(img)
+        if bgr is None:
+            return None
+        h, w = bgr.shape[:2]
+        if w < 520 or h < 300:
+            return None
+        b, g, r = cv2.split(bgr)
+        white = (
+            (r > 218) & (g > 218) & (b > 218)
+            & (np.abs(r.astype(np.int16) - b.astype(np.int16)) < 22)
+        ).astype(np.uint8) * 255
+        for y in range(2, int(h * 0.30), 2):
+            xs = np.where(white[y, :] > 0)[0]
+            if len(xs) < 420:
+                continue
+            gaps = np.where(np.diff(xs) > 36)[0]
+            starts = np.r_[0, gaps + 1]
+            ends = np.r_[gaps, len(xs) - 1]
+            for s_i, e_i in zip(starts, ends):
+                x0, x1 = int(xs[s_i]), int(xs[e_i])
+                bw = x1 - x0 + 1
+                if not (480 <= bw <= 1450):
+                    continue
+                y_top = y
+                while y_top > 0 and (white[y_top - 1, x0 + 40:x1 - 40].mean() > 140):
+                    y_top -= 1
+                y_bot = y
+                while y_bot < min(h - 1, y + 36) and (white[y_bot, x0 + 40:x1 - 40].mean() > 140):
+                    y_bot += 1
+                th = y_bot - y_top
+                if not (10 <= th <= 36):
+                    continue
+                sub_ic = bgr[y_top:y_bot, max(0, x0 - 4):min(w, x0 + 30)]
+                if sub_ic.size == 0:
+                    continue
+                ib = sub_ic[:, :, 0].astype(np.int16)
+                ig = sub_ic[:, :, 1].astype(np.int16)
+                ir = sub_ic[:, :, 2].astype(np.int16)
+                orange = int(((ir > 155) & (ig > 90) & (ib < 110) & ((ir - ib) > 65)).sum())
+                below = bgr[y_bot + 2:min(h, y_bot + 30), x0 + 10:min(w, x0 + 220)]
+                if below.size == 0 or below.mean() > 150:
+                    continue
+                if orange < 4:
+                    # Respaldo para ventana MapleStory pegada al borde izquierdo (hoja naranja recortada)
+                    if not (x0 <= 8 and 14 <= th <= 34 and below.mean() < 125):
+                        continue
+                    t_slice = bgr[max(0, y_top + 3):max(1, y_bot - 3), x0:min(w, x0 + 110)]
+                    if t_slice.size == 0:
+                        continue
+                    t_gray = 0.114 * t_slice[:, :, 0] + 0.587 * t_slice[:, :, 1] + 0.299 * t_slice[:, :, 2]
+                    if int((t_gray < 130).sum()) < 25:
+                        continue
+                return (int(x0), int(y_bot), int(bw))
+        return None
+    except Exception:
+        return None
+
+
+def extract_minimap_features_cv(img, game_rect=None):
+    """
+    Extrae la firma visual del minimapa (título 96x20 + cuerpo 64x36 suavizado)
+    para aprender y reconocer en qué mapa se encuentra el personaje.
+    """
+    if not CV_AVAILABLE:
+        return None
+    try:
+        bgr = to_bgr(img)
+        if bgr is None:
+            return None
+        if detect_world_map_search_cv(bgr) is not None or detect_escape_menu_cv(bgr) is not None:
+            return None
+        h, w = bgr.shape[:2]
+        origin = detect_maple_titlebar_cv(bgr)
+        if origin is not None:
+            cx, cy, cw = origin
+        elif game_rect is not None and len(game_rect) == 4:
+            cx, cy, cw = int(game_rect[0]), int(game_rect[1]), int(game_rect[2])
+        else:
+            return None
+        if cw < 420:
+            return None
+
+        s = max(0.75, min(1.8, cw / 705.0))
+        # Guardia anti-WORLD MAP (incluso si el banner 'Burning Stage' oculta SEARCH):
+        # detecta el título amarillo 'MAP INFO' junto a la barra blanca del World Map
+        mi_roi = bgr[max(0, cy):min(h, cy + int(20 * s)), max(0, cx):min(w, cx + int(58 * s))]
+        wm_roi = bgr[max(0, cy + int(22 * s)):min(h, cy + int(44 * s)), max(0, cx + int(110 * s)):min(w, cx + int(210 * s))]
+        if mi_roi.size > 0 and wm_roi.size > 0:
+            mb, mg, mr = mi_roi[:, :, 0].astype(np.int16), mi_roi[:, :, 1].astype(np.int16), mi_roi[:, :, 2].astype(np.int16)
+            mi_yellow = int(((mr > 150) & (mg > 150) & (mb < 110) & ((mg - mb) > 65)).sum())
+            wb, wg, wr = wm_roi[:, :, 0], wm_roi[:, :, 1], wm_roi[:, :, 2]
+            wm_white = float(((wr > 215) & (wg > 215) & (wb > 215)).mean())
+            if mi_yellow >= 5 and wm_white >= 0.50:
+                return None
+        tx0, tx1 = max(0, cx + int(22 * s)), min(w, cx + int(126 * s))
+        ty0, ty1 = max(0, cy + int(14 * s)), min(h, cy + int(37 * s))
+        bx0, bx1 = max(0, cx + int(4 * s)), min(w, cx + int(102 * s))
+        by0, by1 = max(0, cy + int(40 * s)), min(h, cy + int(92 * s))
+        if (tx1 - tx0) < 40 or (ty1 - ty0) < 10 or (bx1 - bx0) < 40 or (by1 - by0) < 20:
+            return None
+
+        t_gray = cv2.cvtColor(bgr[ty0:ty1, tx0:tx1], cv2.COLOR_BGR2GRAY)
+        b_gray = cv2.cvtColor(bgr[by0:by1, bx0:bx1], cv2.COLOR_BGR2GRAY)
+        if float(t_gray.mean()) < 12.0 and float(b_gray.mean()) < 12.0:
+            return None
+
+        title_f = cv2.resize(t_gray, (96, 20), interpolation=cv2.INTER_AREA)
+        body_f = cv2.medianBlur(cv2.resize(b_gray, (64, 36), interpolation=cv2.INTER_AREA), 3)
+        return {"title": title_f, "body": body_f, "client_origin": (int(cx), int(cy), int(cw))}
+    except Exception:
+        return None
+
+
+def get_client_origin_cv(img, game_rect=None):
+    """Devuelve (cx, cy, cw) del área cliente de MapleStory (bajo la barra de título) o None."""
+    if not CV_AVAILABLE:
+        return None
+    try:
+        bgr = to_bgr(img)
+        if bgr is None:
+            return None
+        origin = detect_maple_titlebar_cv(bgr)
+        if origin is not None:
+            return (int(origin[0]), int(origin[1]), int(origin[2]))
+        if game_rect is not None and len(game_rect) == 4:
+            return (int(game_rect[0]), int(game_rect[1]), int(game_rect[2]))
+        return None
+    except Exception:
+        return None
+
+
+def get_minimap_name_rect(origin, img_w=None, img_h=None):
+    """
+    Rectángulo (x0, y0, x1, y1) de la cabecera del minimapa (arriba a la izquierda del juego),
+    donde MapleStory escribe el nombre del mapa. Más ancho que la firma visual para nombres largos.
+    """
+    if not origin:
+        return None
+    cx, cy, cw = int(origin[0]), int(origin[1]), int(origin[2])
+    if cw < 420:
+        return None
+    s = max(0.75, min(1.8, cw / 705.0))
+    x0 = cx + int(4 * s)
+    x1 = cx + int(min(cw * 0.42, 240 * s))
+    y0 = cy + int(8 * s)
+    y1 = cy + int(44 * s)
+    if img_w is not None:
+        x0, x1 = max(0, x0), min(int(img_w), x1)
+    if img_h is not None:
+        y0, y1 = max(0, y0), min(int(img_h), y1)
+    if (x1 - x0) < 40 or (y1 - y0) < 10:
+        return None
+    return (x0, y0, x1, y1)
+
+
+def compare_minimap_features_cv(feat_a, feat_b):
+    """Compara dos firmas de minimapa y devuelve similitud combinada (0..1)."""
+    if not CV_AVAILABLE or not feat_a or not feat_b:
+        return 0.0
+    try:
+        ta, ma = feat_a.get("title"), feat_a.get("body")
+        tb, mb = feat_b.get("title"), feat_b.get("body")
+        if ta is None or ma is None or tb is None or mb is None:
+            return 0.0
+        st = float(cv2.matchTemplate(tb, ta[2:-2, 2:-2], cv2.TM_CCOEFF_NORMED).max())
+        sm = float(cv2.matchTemplate(mb, ma[2:-2, 2:-2], cv2.TM_CCOEFF_NORMED).max())
+        return float(0.65 * st + 0.35 * sm)
+    except Exception:
+        return 0.0
+
+
+def compute_frame_diff_cv(img_a, img_b):
+    """Calcula la diferencia media de luminancia (0.0 = pantalla congelada)."""
+    if not CV_AVAILABLE:
+        return 0.0
+    try:
+        a = to_bgr(img_a)
+        b = to_bgr(img_b)
+        if a is None or b is None:
+            return 0.0
+        ga = cv2.cvtColor(cv2.resize(a, (160, 120)), cv2.COLOR_BGR2GRAY)
+        gb = cv2.cvtColor(cv2.resize(b, (160, 120)), cv2.COLOR_BGR2GRAY)
+        return float(cv2.absdiff(ga, gb).mean())
+    except Exception:
+        return 0.0
+
+
+def compute_gameplay_activity_diff_cv(img_a, img_b, region=None):
+    """Calcula la diferencia media de luminancia en la zona central del gameplay (confirmar Frenzy / Anti-Freeze)."""
+    if not CV_AVAILABLE:
+        return 0.0
+    try:
+        a = to_bgr(img_a)
+        b = to_bgr(img_b)
+        if a is None or b is None:
+            return 0.0
+        if region is not None and len(region) == 4:
+            rx0, ry0, rx1, ry1 = [int(v) for v in region]
+            a = a[max(0, ry0):min(a.shape[0], ry1), max(0, rx0):min(a.shape[1], rx1)]
+            b = b[max(0, ry0):min(b.shape[0], ry1), max(0, rx0):min(b.shape[1], rx1)]
+        if a.size == 0 or b.size == 0:
+            return 0.0
+        ah, aw = a.shape[:2]
+        bh, bw = b.shape[:2]
+        ca = a[int(ah * 0.20):max(1, int(ah * 0.85)), int(aw * 0.15):max(1, int(aw * 0.85))]
+        cb = b[int(bh * 0.20):max(1, int(bh * 0.85)), int(bw * 0.15):max(1, int(bw * 0.85))]
+        if ca.size == 0 or cb.size == 0:
+            return 0.0
+        ga = cv2.cvtColor(cv2.resize(ca, (160, 100)), cv2.COLOR_BGR2GRAY)
+        gb = cv2.cvtColor(cv2.resize(cb, (160, 100)), cv2.COLOR_BGR2GRAY)
+        return float(cv2.absdiff(ga, gb).mean())
+    except Exception:
+        return 0.0
+
+
+def detect_sacred_power_warning_cv(img, region=None):
+    """Detecta la franja azul semitransparente de advertencia 'A minimum of X Sacred Power is needed'."""
+    if not CV_AVAILABLE:
+        return False
+    try:
+        bgr = to_bgr(img)
+        if bgr is None:
+            return False
+        h, w = bgr.shape[:2]
+        if region is not None and len(region) == 4:
+            gx, gy, gw, gh = [int(v) for v in region]
+        else:
+            vp = detect_game_viewport_cv(bgr)
+            if vp is not None and vp.get("rect"):
+                gx, gy, gw, gh = [int(v) for v in vp["rect"]]
+            else:
+                gx, gy, gw, gh = 0, 0, w, h
+        if gw < 260 or gh < 180:
+            return False
+
+        y0 = max(0, gy + int(gh * 0.16))
+        y1 = min(h, gy + int(gh * 0.40))
+        x0 = max(0, gx + int(gw * 0.16))
+        x1 = min(w, gx + int(gw * 0.84))
+        band = bgr[y0:y1, x0:x1]
+        if band.shape[0] < 10 or band.shape[1] < 100:
+            return False
+        bb = band[:, :, 0].astype(np.int16)
+        bg = band[:, :, 1].astype(np.int16)
+        br = band[:, :, 2].astype(np.int16)
+        blue_mask = (bb > 105) & (bg > 80) & (br < 125) & ((bb - br) > 22)
+        row_ratios = blue_mask.mean(axis=1)
+        qual_idxs = np.flatnonzero(row_ratios >= 0.45)
+        if qual_idxs.size < 8:
+            return False
+        ry_a, ry_b = int(qual_idxs[0]), int(qual_idxs[-1]) + 1
+        span = ry_b - ry_a
+        if not (12 <= span <= max(90, int(gh * 0.20))):
+            return False
+        sub = band[ry_a:ry_b, :]
+        white_txt = float(((sub[:, :, 0] > 185) & (sub[:, :, 1] > 185) & (sub[:, :, 2] > 185)).mean())
+        return bool(white_txt >= 0.012)
+    except Exception:
+        return False
+
+
+def detect_unexpected_modal_cv(img, region=None):
+    """Detecta un popup inesperado/bloqueante cuando no está abierto ningún diálogo conocido."""
+    if not CV_AVAILABLE:
+        return None
+    try:
+        bgr = to_bgr(img)
+        if bgr is None:
+            return None
+        if (
+            detect_death_dialog_cv(bgr, region=region) is not None
+            or detect_go_now_cv(bgr) is not None
+            or detect_teleport_confirm_cv(bgr) is not None
+            or detect_already_in_area_cv(bgr) is not None
+            or detect_channel_dialog_cv(bgr, region=region) is not None
+            or detect_world_map_search_cv(bgr, region=region) is not None
+            or detect_escape_menu_cv(bgr) is not None
+        ):
+            return None
+        pos = detect_blocking_system_popup_cv(bgr)
+        if pos is not None:
+            return {"kind": "blocking_popup", "pos": pos}
+        return None
+    except Exception:
+        return None
+
+
+def diagnose_screen_state_cv(img):
+    """Clasifica el estado actual del juego en una sola pasada OpenCV."""
+    t0 = time.perf_counter()
+    if not CV_AVAILABLE:
+        return {"state": "UNAVAILABLE", "pos": None, "details": {}, "elapsed_ms": 0.0}
+
+    bgr = to_bgr(img)
+    if bgr is None:
+        return {"state": "UNKNOWN", "pos": None, "details": {}, "elapsed_ms": 0.0}
+
+    pos_dead = detect_death_dialog_cv(bgr)
+    if pos_dead is not None:
+        return {"state": "DEAD", "pos": pos_dead, "details": {}, "elapsed_ms": (time.perf_counter() - t0) * 1000.0}
+
+    pos_go = detect_go_now_cv(bgr)
+    if pos_go is not None:
+        return {"state": "GO_NOW", "pos": pos_go, "details": {}, "elapsed_ms": (time.perf_counter() - t0) * 1000.0}
+
+    pos_tc = detect_teleport_confirm_cv(bgr)
+    if pos_tc is not None:
+        return {"state": "TELEPORT_CONFIRM", "pos": pos_tc, "details": {}, "elapsed_ms": (time.perf_counter() - t0) * 1000.0}
+
+    pos_ai = detect_already_in_area_cv(bgr)
+    if pos_ai is not None:
+        return {"state": "ALREADY_IN_AREA", "pos": pos_ai, "details": {}, "elapsed_ms": (time.perf_counter() - t0) * 1000.0}
+
+    ch_info = detect_channel_dialog_cv(bgr)
+    if ch_info is not None:
+        return {
+            "state": "CHANNEL_CHANGE_OPEN",
+            "pos": ch_info.get("change_btn"),
+            "details": ch_info,
+            "elapsed_ms": (time.perf_counter() - t0) * 1000.0,
+        }
+
+    wm_info = detect_world_map_search_cv(bgr)
+    if wm_info is not None:
+        return {
+            "state": "WORLD_MAP_OPEN",
+            "pos": wm_info.get("search"),
+            "details": wm_info,
+            "elapsed_ms": (time.perf_counter() - t0) * 1000.0,
+        }
+
+    esc_menu = detect_escape_menu_cv(bgr)
+    if esc_menu is not None:
+        return {"state": "ESC_MENU_OPEN", "pos": (int((esc_menu[0] + esc_menu[2]) // 2), int((esc_menu[1] + esc_menu[3]) // 2)), "details": {"esc_menu": esc_menu}, "elapsed_ms": (time.perf_counter() - t0) * 1000.0}
+
+    pos_pop = detect_blocking_system_popup_cv(bgr)
+    if pos_pop is not None:
+        return {"state": "BLOCKING_POPUP", "pos": pos_pop, "details": {}, "elapsed_ms": (time.perf_counter() - t0) * 1000.0}
+
+    return {"state": "GAMEPLAY", "pos": None, "details": {}, "elapsed_ms": (time.perf_counter() - t0) * 1000.0}
+
+
+def analyze_live_frame_cv(img, exclude_rect=None):
+    """
+    Análisis integral en tiempo real de un frame completo de pantalla:
+    localiza el viewport de MapleStory, SEARCH, CHANNEL CHANGE y popups en una sola pasada.
+    """
+    t0 = time.perf_counter()
+    if not CV_AVAILABLE:
+        return {
+            "state": "UNAVAILABLE",
+            "game": None,
+            "search": None,
+            "channel": None,
+            "go_now": None,
+            "teleport_confirm": None,
+            "death": None,
+            "blocking_popup": None,
+            "elapsed_ms": 0.0,
+        }
+    bgr = to_bgr(img)
+    if bgr is None:
+        return {
+            "state": "NO_GAME",
+            "game": None,
+            "search": None,
+            "channel": None,
+            "go_now": None,
+            "teleport_confirm": None,
+            "death": None,
+            "blocking_popup": None,
+            "elapsed_ms": 0.0,
+        }
+    if exclude_rect:
+        bgr = _mask_excluded_rects(bgr, exclude_rect)
+
+    game = detect_game_viewport_cv(bgr)
+    if game is not None:
+        gx, gy, gw, gh = game["rect"]
+        region = (gx, gy, gx + gw, gy + gh)
+    else:
+        region = None
+
+    channel = detect_channel_dialog_cv(bgr, region=region)
+    if channel is None and region is not None:
+        channel = detect_channel_dialog_cv(bgr)
+
+    search = detect_world_map_search_cv(bgr, region=region)
+    if search is None and region is not None:
+        search = detect_world_map_search_cv(bgr)
+
+    go_now = detect_go_now_cv(bgr)
+    teleport_confirm = detect_teleport_confirm_cv(bgr)
+    death = detect_death_dialog_cv(bgr, region=region)
+    esc_menu = detect_escape_menu_cv(bgr)
+    blocking_popup = None
+    if death is None and go_now is None and teleport_confirm is None and channel is None and esc_menu is None:
+        blocking_popup = detect_blocking_system_popup_cv(bgr)
+    familiar = detect_familiar_icon_cv(bgr, region=region)
+    fsr = detect_fsr_icon_cv(bgr, region=region)
+
+    if death is not None:
+        state = "DEAD"
+    elif go_now is not None:
+        state = "GO_NOW"
+    elif teleport_confirm is not None:
+        state = "TELEPORT_CONFIRM"
+    elif channel is not None:
+        state = "CHANNEL_CHANGE_OPEN"
+    elif esc_menu is not None:
+        state = "ESC_MENU_OPEN"
+    elif search is not None:
+        state = "WORLD_MAP_OPEN"
+    elif blocking_popup is not None:
+        state = "BLOCKING_POPUP"
+    elif game is not None:
+        state = "GAMEPLAY"
+    else:
+        state = "NO_GAME"
+
+    return {
+        "state": state,
+        "game": game,
+        "search": search,
+        "channel": channel,
+        "esc_menu": esc_menu,
+        "go_now": go_now,
+        "teleport_confirm": teleport_confirm,
+        "death": death,
+        "blocking_popup": blocking_popup,
+        "familiar": familiar,
+        "fsr": fsr,
+        "elapsed_ms": (time.perf_counter() - t0) * 1000.0,
+    }
+
+
+def render_live_overlay_cv(img, analysis, max_w=760, max_h=460):
+    """Dibuja cajas/miras anotadas sobre el frame y devuelve PIL.Image (RGB) escalado."""
+    if not CV_AVAILABLE or img is None:
+        return None
+    from PIL import Image as _PILImage
+    canvas = to_bgr(img).copy()
+    an = analysis or {}
+
+    def _draw_cross(pt, color, label=None):
+        if pt is None:
+            return
+        px, py = int(pt[0]), int(pt[1])
+        cv2.circle(canvas, (px, py), 8, color, 2, cv2.LINE_AA)
+        cv2.line(canvas, (px - 12, py), (px + 12, py), color, 1, cv2.LINE_AA)
+        cv2.line(canvas, (px, py - 12), (px, py + 12), color, 1, cv2.LINE_AA)
+        if label:
+            cv2.putText(canvas, label, (px + 10, max(16, py - 6)), cv2.FONT_HERSHEY_SIMPLEX, 0.48, color, 1, cv2.LINE_AA)
+
+    game = an.get("game")
+    if game and game.get("rect"):
+        gx, gy, gw, gh = game["rect"]
+        cv2.rectangle(canvas, (gx, gy), (gx + gw, gy + gh), (250, 165, 96), 2)
+        cv2.putText(canvas, "MAPLE VIEWPORT", (gx + 6, max(18, gy + 18)), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (250, 165, 96), 2, cv2.LINE_AA)
+        _draw_cross(game.get("focus"), (250, 165, 96), "FOCUS")
+
+    search = an.get("search")
+    if search:
+        if search.get("card"):
+            x0, y0, x1, y1 = search["card"]
+            cv2.rectangle(canvas, (x0, y0), (x1, y1), (129, 185, 16), 2)
+            cv2.putText(canvas, "SEARCH", (x0, max(16, y0 - 6)), cv2.FONT_HERSHEY_SIMPLEX, 0.52, (129, 185, 16), 2, cv2.LINE_AA)
+        if search.get("search"):
+            sx, sy = int(search["search"][0]), int(search["search"][1])
+            cv2.circle(canvas, (sx, sy), 6, (129, 185, 16), 2, cv2.LINE_AA)
+        if search.get("result"):
+            _draw_cross(search["result"], (80, 240, 120), "RESULT")
+
+    ch = an.get("channel")
+    if ch:
+        if ch.get("panel"):
+            x0, y0, x1, y1 = ch["panel"]
+            cv2.rectangle(canvas, (x0, y0), (x1, y1), (255, 210, 0), 2)
+            cv2.putText(
+                canvas, f"CH. {ch['ch']:02d} ACTIVO", (x0, max(16, y0 - 6)),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255, 210, 0), 2, cv2.LINE_AA,
+            )
+        if ch.get("ch1") and ch.get("ch30"):
+            cx1, cy1 = ch["ch1"]
+            cx30, cy30 = ch["ch30"]
+            for num_ch in range(1, 32):
+                rr, cc = (6, 0) if num_ch == 31 else ((num_ch - 1) // 5, (num_ch - 1) % 5)
+                px = int(round(cx1 + cc * (cx30 - cx1) / 4.0))
+                py = int(round(cy1 + rr * (cy30 - cy1) / 5.0))
+                if num_ch == ch.get("ch"):
+                    cv2.circle(canvas, (px, py), 6, (0, 255, 255), 2, cv2.LINE_AA)
+                else:
+                    cv2.circle(canvas, (px, py), 2, (255, 210, 0), -1, cv2.LINE_AA)
+        if ch.get("change_btn"):
+            _draw_cross(ch["change_btn"], (220, 80, 255), "BTN CC")
+
+    _draw_cross(an.get("go_now"), (0, 210, 255), "GO NOW")
+    _draw_cross(an.get("teleport_confirm"), (0, 220, 120), "CONFIRM")
+    _draw_cross(an.get("death"), (60, 60, 255), "DEAD")
+    _draw_cross(an.get("blocking_popup"), (0, 140, 255), "POPUP")
+
+    fam = an.get("familiar")
+    if fam and fam.get("box"):
+        fx, fy, fw, fh = fam["box"]
+        cv2.rectangle(canvas, (fx, fy), (fx + fw, fy + fh), (249, 121, 232), 2)
+        cv2.putText(canvas, "FAMILIAR", (max(0, fx - 12), max(14, fy + fh + 14)), cv2.FONT_HERSHEY_SIMPLEX, 0.44, (249, 121, 232), 1, cv2.LINE_AA)
+
+    fsr = an.get("fsr")
+    if fsr and fsr.get("box"):
+        fx, fy, fw, fh = fsr["box"]
+        is_ready = bool(fsr.get("ready"))
+        col = (80, 230, 110) if is_ready else (60, 146, 251)
+        lbl = "FSR READY" if is_ready else "FSR CD"
+        cv2.rectangle(canvas, (fx, fy), (fx + fw, fy + fh), col, 2)
+        cv2.putText(canvas, lbl, (max(0, fx - 14), max(14, fy - 4)), cv2.FONT_HERSHEY_SIMPLEX, 0.42, col, 1, cv2.LINE_AA)
+
+    ch_h, ch_w = canvas.shape[:2]
+    scale = min(float(max_w) / max(1, ch_w), float(max_h) / max(1, ch_h), 1.0)
+    if scale < 1.0:
+        nw = max(1, int(round(ch_w * scale)))
+        nh = max(1, int(round(ch_h * scale)))
+        canvas = cv2.resize(canvas, (nw, nh), interpolation=cv2.INTER_AREA)
+    rgb = cv2.cvtColor(canvas, cv2.COLOR_BGR2RGB)
+    return _PILImage.fromarray(rgb)
+
+
+_FAMILIAR_ICON_TOP_B64 = (
+    "iVBORw0KGgoAAAANSUhEUgAAABQAAAAMCAIAAADtbgqsAAAC3UlEQVQoFQXBaUiTYRwA8Of/vO9udW/LuTTnnEdBgdphiWnSQYcEQalzSnkQaVEYBGYUfuiTBQl9U3TzmFAU0klJfihplWnkUPJA8t7SNrc556537/P0+4Ht48Oa2x03G5sBEEaEUgqIIoQwYAoMIQQAEFBCgAHAmBJCBAosxi3NTdBwpaT2WnPKzsxwmGEBydkoQwTAmIZYgQAlCAFlMWVYEmV4sVzCB3gsIEGMfk7boMJwqdfUNTzosU4GEhSS08miBAWAB7sX6aZfEAjCAEoZUumxEL/F7tMINi9sbAXYUOzZXWA0VFvMppbeOVdGWmjVXRLki2ScfzniWMFOvETiCPgYDUnekSjE6cNUq9j6GxYoQSqiKtBAuaGqz2QefO8emo9wYihJkmg3wD4VdEv5/Vd1oEbIi8Y7V+Q+kXa3xKNG/Q5h1R8o2q04cUYFxrLLls4u+6AzuKGSylFKlig66nOMh13JvgP16UhCUQQmLMuyKZkuQzkh3uyjOEbHSadn79ZlQGVZVY/J7H31T+KOibJRZb7SZfWGltj1WHfOdR3iEPKiyR671B6blBSzKKEvBd4e5AsS+TKDCiqNtT3tHdNP1iMLckKpwPj02oSAh7p8flVeRH9Ms2j9tzaE1MrtHAd/VjY9mBUQ4bShww1qMBpqLO2db+6NFVbsYUUMWhbePf2m4NU5qVlfZocvN+b1tn7L1+dPLM4EGGdx6X6sZymln7tt51sOgdFQbWkzvbj/48Kd3PYbX09VZDIqnKbQfPmwEBRvnKnLGTCPSQLbik7p5rdWwY8Humfq2wqfPRgyPiqC8vKavrbO1022c2XZv747Uo/HzX5dy7uYPjU6t+doGssxKIBG3v0+dGLvJ/NEVnHq1Gt3wUnd815r6eMjUG6o7usw2R47Z0fcGaUiaQzS6hOtrQ5OHrcaXDtYmjLav5wo03i8noJbya41j9O+ufKWZubGZzep/wMxDlYxJdh6GwAAAABJRU5ErkJggg=="
+)
+_FAMILIAR_TMPL_CACHE = None
+
+
+def _get_familiar_template_bgr():
+    global _FAMILIAR_TMPL_CACHE
+    if _FAMILIAR_TMPL_CACHE is not None:
+        return _FAMILIAR_TMPL_CACHE
+    if not CV_AVAILABLE:
+        return None
+    try:
+        raw = base64.b64decode(_FAMILIAR_ICON_TOP_B64)
+        arr = np.frombuffer(raw, dtype=np.uint8)
+        tmpl = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+        if tmpl is not None:
+            _FAMILIAR_TMPL_CACHE = tmpl
+        return tmpl
+    except Exception:
+        return None
+
+
+def _estimate_familiar_digits_cv(icon_bgr):
+    """
+    Estima si el contador numérico del ícono de Familiar está en rango bajo (<1000, 1–3 dígitos)
+    o completo de 4 dígitos (1000..2000) midiendo la extensión del contorno negro inferior.
+    """
+    if not CV_AVAILABLE or icon_bgr is None or icon_bgr.size == 0:
+        return {"digit_count_est": "unknown", "blk_span": 0.0, "right_blk": 0.0, "left_blk": 0.0}
+    try:
+        ih, iw = icon_bgr.shape[:2]
+        if iw < 10 or ih < 10:
+            return {"digit_count_est": "unknown", "blk_span": 0.0, "right_blk": 0.0, "left_blk": 0.0}
+        by0 = int(ih * 0.54)
+        by1 = max(by0 + 2, ih - 2)
+        bx0 = 2
+        bx1 = max(bx0 + 2, iw - 2)
+        band = icon_bgr[by0:by1, bx0:bx1]
+        if band.size == 0:
+            return {"digit_count_est": "unknown", "blk_span": 0.0, "right_blk": 0.0, "left_blk": 0.0}
+        gray = cv2.cvtColor(band, cv2.COLOR_BGR2GRAY)
+        rw = gray.shape[1]
+        half = max(1, rw // 2)
+        left_blk = float((gray[:, :half] < 55).mean())
+        right_blk = float((gray[:, half:] < 55).mean())
+        # Señal robusta en las columnas derechas (x >= 78%) donde vive el 4.º dígito (>=1000)
+        rcol_start = int(rw * 0.78)
+        rc_dark = float((gray[:, rcol_start:] < 85).mean()) if rcol_start < rw else 0.0
+        col_dark85 = (gray < 85).mean(axis=0)
+        idx85 = np.where(col_dark85 >= 0.25)[0]
+        span85 = float((idx85.max() + 1) / rw) if len(idx85) else 0.0
+        est = "low" if (rc_dark < 0.20 or span85 < 0.90) else "4digits"
+        return {
+            "digit_count_est": est,
+            "blk_span": float(span85),
+            "r_dark": float(rc_dark),
+            "right_blk": float(right_blk),
+            "left_blk": float(left_blk),
+        }
+    except Exception:
+        return {"digit_count_est": "unknown", "blk_span": 0.0, "right_blk": 0.0, "left_blk": 0.0}
+
+
+def detect_familiar_icon_cv(img, region=None):
+    """
+    Detecta dinámicamente el ícono magenta de Familiar Gauge en toda la esquina superior
+    derecha (aunque cambie de columna o de fila en la barra de buffs) y estima si el
+    gauge visible es bajo (<1000) o de 4 dígitos (1000..2000).
+    """
+    if not CV_AVAILABLE:
+        return None
+    try:
+        bgr = to_bgr(img)
+        tmpl = _get_familiar_template_bgr()
+        if bgr is None or tmpl is None:
+            return None
+        h, w = bgr.shape[:2]
+        if w < 240 or h < 180:
+            return None
+
+        if region is not None:
+            rx0, ry0, rx1, ry1 = [int(v) for v in region]
+            rw = max(1, rx1 - rx0)
+            rh = max(1, ry1 - ry0)
+            x0 = max(0, rx0 + int(rw * 0.35))
+            y0 = max(0, ry0)
+            x1 = min(w, rx1)
+            y1 = min(h, ry0 + int(rh * 0.26))
+        else:
+            tb = detect_maple_titlebar_cv(bgr)
+            if tb is not None:
+                cx, cy, cw = tb
+                x0 = max(0, cx + int(cw * 0.35))
+                y0 = max(0, cy)
+                x1 = min(w, cx + cw)
+                y1 = min(h, cy + int(cw * 0.25))
+            else:
+                vp = detect_game_viewport_cv(bgr)
+                if vp is not None and vp.get("rect"):
+                    gx, gy, gw, gh = vp["rect"]
+                    x0 = max(0, gx + int(gw * 0.35))
+                    y0 = max(0, gy)
+                    x1 = min(w, gx + gw)
+                    y1 = min(h, gy + int(gh * 0.26))
+                else:
+                    x0 = max(0, int(w * 0.35))
+                    y0 = 0
+                    x1 = w
+                    y1 = min(h, int(h * 0.26))
+
+        roi = bgr[y0:y1, x0:x1]
+        if roi.shape[1] < 24 or roi.shape[0] < 16:
+            return None
+
+        rb = roi[:, :, 0].astype(np.int16)
+        rg = roi[:, :, 1].astype(np.int16)
+        rr = roi[:, :, 2].astype(np.int16)
+        is_mag = ((rr > 130) & (rb > 130) & ((rr - rg) > 22) & ((rb - rg) > 20)).astype(np.float32)
+
+        best_score = -1.0
+        best_mag = 0.0
+        best_box = None
+        for sc in (0.65, 0.72, 0.80, 0.85, 0.90, 0.95, 1.0, 1.08, 1.18, 1.30, 1.45, 1.60):
+            tw = max(8, int(round(tmpl.shape[1] * sc)))
+            th = max(6, int(round(tmpl.shape[0] * sc)))
+            if tw >= roi.shape[1] or th >= roi.shape[0]:
+                continue
+            t_rs = cv2.resize(tmpl, (tw, th), interpolation=cv2.INTER_AREA if sc < 1.0 else cv2.INTER_CUBIC)
+            res = cv2.matchTemplate(roi, t_rs, cv2.TM_CCOEFF_NORMED)
+            res = np.nan_to_num(res, nan=-1.0, posinf=-1.0, neginf=-1.0)
+            mag_full = cv2.boxFilter(is_mag, -1, (tw, th), normalize=True, borderType=cv2.BORDER_CONSTANT)
+            mag_grid = mag_full[th // 2 : th // 2 + res.shape[0], tw // 2 : tw // 2 + res.shape[1]]
+            masked_res = np.where(mag_grid >= 0.28, res, -1.0)
+            _minv, maxv, _minl, maxl = cv2.minMaxLoc(masked_res)
+            if maxv > best_score and maxv > 0.0:
+                px, py = int(maxl[0]), int(maxl[1])
+                patch = roi[py:py + th, px:px + tw]
+                pb = patch[:, :, 0].astype(np.int16)
+                pg = patch[:, :, 1].astype(np.int16)
+                pr = patch[:, :, 2].astype(np.int16)
+                mag_r = float(((pr > 130) & (pb > 130) & ((pr - pg) > 22) & ((rb := pb) - pg > 20)).mean())
+                _ = rb
+                if mag_r >= 0.28:
+                    # Filtro discriminante anti-impostor (loto rosado): el ícono REAL de Familiar tiene dos puntos azules en las esquinas superiores
+                    bh_cand = int(round(tw * 1.05))
+                    top_h = max(1, min(th, int(round(bh_cand * 0.42))))
+                    top_p = roi[py:py + top_h, px:px + tw]
+                    tb = top_p[:, :, 0].astype(np.int16)
+                    tr = top_p[:, :, 2].astype(np.int16)
+                    cw = max(1, int(tw * 0.32))
+                    l_blue = float(((tb[:, :cw] > 140) & ((tb[:, :cw] - tr[:, :cw]) > 12)).mean())
+                    r_blue = float(((tb[:, -cw:] > 140) & ((tb[:, -cw:] - tr[:, -cw:]) > 12)).mean())
+                    if l_blue < 0.16 or r_blue < 0.16:
+                        continue
+                    best_score = float(maxv)
+                    best_mag = mag_r
+                    best_box = (int(x0 + px), int(y0 + py), int(tw), int(bh_cand))
+
+        if best_box is None:
+            return None
+        if not ((best_score >= 0.70 and best_mag >= 0.28) or (best_score >= 0.56 and best_mag >= 0.45)):
+            return None
+        ax, ay, tw, bh = best_box
+        dy0 = min(h - 1, ay + int(bh * 0.46))
+        dy1 = min(h, ay + bh + 2)
+        digits_patch = bgr[dy0:dy1, ax:min(w, ax + tw)].copy()
+        icon_patch = bgr[ay:min(h, ay + bh), ax:min(w, ax + tw)]
+        est_info = _estimate_familiar_digits_cv(icon_patch)
+        return {
+            "box": best_box,
+            "score": float(best_score),
+            "mag_ratio": float(best_mag),
+            "digits_patch": digits_patch,
+            **est_info,
+        }
+    except Exception:
+        return None
+
+
+def compute_familiar_digits_diff_cv(patch_a, patch_b):
+    """Compara la franja inferior de dígitos del ícono de Familiar (0.0 = idéntico)."""
+    if not CV_AVAILABLE or patch_a is None or patch_b is None:
+        return 0.0
+    try:
+        a = to_bgr(patch_a)
+        b = to_bgr(patch_b)
+        if a is None or b is None or a.size == 0 or b.size == 0:
+            return 0.0
+        ga = cv2.cvtColor(cv2.resize(a, (32, 16), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY)
+        gb = cv2.cvtColor(cv2.resize(b, (32, 16), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY)
+        return float(cv2.absdiff(ga, gb).mean())
+    except Exception:
+        return 0.0
+
+
+_FSR_ICON_BODY_B64 = (
+    "iVBORw0KGgoAAAANSUhEUgAAABEAAAAMCAIAAAALR8HoAAACbUlEQVQoFR3BW0hTcRwA4N/vnOOZzjOdR81NV96ipkGFVoTSQ5eHXGRhERgLwsTARNBezCQykWgU9VKCWJSXBG8PKSliaWkwLC/M5jV0dLEtZffr2c75R30feuZnZFubURKBWG5y4Ys4M7ZbFcXIfqo4C0QCEK1c2VbFH7sRhxqBVWDIHyuJ6Pk8HWu3YlAAQEjlPzVXJwStuUcIgOhxgSIxEqHZqXXFvoaemvom/VndIT4NXVMTih8bGJYAKKAk5x6ls6UyYyf9zRxkdWXRs918Cvpzj+u7Lbo6XW/bwPX8K2h/P6JcW0Nlguh2uzKTlprKC/PkosQarcrC5yPG2rIDako/bttRqh21Tch87ObrLbS/G1SuLBNAEi83Tg4VSgsgebcE3lPSkFV02W76aDQ00bpLxfW1/ClecpBzmjNoG30TNWsMInInC9yNlWnJEXcQvybnFxg6gJaD4HuoL80ruVhteERYQII1FVX4Z2yYTH8IMQx/4qi3royPh98pB3cZOkHOA8KKad5q2XjS8UogIiChCKEJ4npPO7NmZhScPCfb8bgxSfL7Km6nFF8DigEgAKR/sNNJbT970ZqqUt2/dxcjDDrGh0Mjb7msbIfP+31xLsdiClbWqc9fJYgICACdAy/bRltMxmVOIT9ctB8EGsPmOWt/b7JWC1ycS4osPn2QWXUz/fQFghQQCilo72u/09rgsLpIWNJo1YHVEHpXl6Jtv2giAhC/3cVq1IEEXpGxF5CB/7r6usqryjGGEpyhGFbWfKsRHesbbMBDkTAgEpFISFhNOqNMhH8QAJaWzSIdFpGiJWSAAhH+Aq/VF/UU4qPrAAAAAElFTkSuQmCC"
+)
+_FSR_TMPL_CACHE = None
+
+
+def _get_fsr_template_bgr():
+    global _FSR_TMPL_CACHE
+    if _FSR_TMPL_CACHE is not None:
+        return _FSR_TMPL_CACHE
+    if not CV_AVAILABLE:
+        return None
+    try:
+        raw = base64.b64decode(_FSR_ICON_BODY_B64)
+        arr = np.frombuffer(raw, dtype=np.uint8)
+        tmpl = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+        if tmpl is not None:
+            _FSR_TMPL_CACHE = tmpl
+        return tmpl
+    except Exception:
+        return None
+
+
+def _classify_fsr_patch_ready(patch):
+    """Clasifica un recorte del ícono FSR como listo (sin número en CD) o en cooldown."""
+    ph, pw = patch.shape[:2]
+    tr_y0 = max(0, int(ph * 0.05))
+    tr_y1 = max(tr_y0 + 2, int(ph * 0.42))
+    tr_x0 = max(0, int(pw * 0.58))
+    tr_x1 = max(tr_x0 + 1, pw - max(1, int(pw * 0.06)))
+    tr = patch[tr_y0:tr_y1, tr_x0:tr_x1]
+    tr_gray = cv2.cvtColor(tr, cv2.COLOR_BGR2GRAY)
+    gray = cv2.cvtColor(patch, cv2.COLOR_BGR2GRAY)
+    v_mean = float(cv2.cvtColor(patch, cv2.COLOR_BGR2HSV)[:, :, 2].mean())
+    wb = float(((patch[:, :, 0] > 168) & (patch[:, :, 1] > 165) & (patch[:, :, 2] > 178)).mean())
+    pb = patch[:, :, 0].astype(np.int16)
+    pg = patch[:, :, 1].astype(np.int16)
+    pr = patch[:, :, 2].astype(np.int16)
+    bright_orange = float(((pr > 150) & (pg > 55) & (pb < 90) & ((pr - pb) > 80)).mean())
+    dark_ratio = float((gray < 70).mean())
+    tr_mean = float(tr_gray.mean())
+    tr_dark = float((tr_gray < 115).mean())
+    tr_bright = float((tr_gray > 190).mean())
+    ready = bool(
+        wb >= 0.28
+        and v_mean >= 165.0
+        and tr_dark <= 0.14
+        and tr_bright >= 0.55
+        and tr_mean >= 175.0
+        and bright_orange >= 0.025
+        and dark_ratio <= 0.45
+    )
+    return {
+        "ready": ready,
+        "on_cd": (not ready),
+        "v_mean": v_mean,
+        "white_bg": wb,
+        "bright_orange": bright_orange,
+        "dark_ratio": dark_ratio,
+        "tr_mean": tr_mean,
+        "tr_dark": tr_dark,
+        "tr_bright": tr_bright,
+    }
+
+
+def detect_fsr_icon_cv(img, region=None, hint_box=None):
+    """
+    Detecta el ícono de Firestarter Ring (Tecla 2) en la barra inferior derecha y
+    determina si está disponible (sin número arriba a la derecha, fondo claro) o en CD.
+    Soporta detección oscurecida por cooldown (con/sin dígitos) y fallback por hint_box
+    solo para confirmar ON_CD (nunca ready=True desde hint_box solo).
+    Devuelve {"box": (x, y, w, h), "score": float, "ready": bool, "on_cd": bool, ...} o None.
+    """
+    if not CV_AVAILABLE:
+        return None
+    try:
+        bgr = to_bgr(img)
+        if bgr is None:
+            return None
+        h, w = bgr.shape[:2]
+
+        def _orange_ratio(patch):
+            if patch.size == 0:
+                return 0.0
+            pb = patch[:, :, 0].astype(np.int16)
+            pg = patch[:, :, 1].astype(np.int16)
+            pr = patch[:, :, 2].astype(np.int16)
+            return float(((pr > 150) & (pg > 55) & (pb < 90) & ((pr - pb) > 80)).mean())
+
+        def _dark_warm_ratio(patch):
+            if patch.size == 0:
+                return 0.0
+            pb = patch[:, :, 0].astype(np.int16)
+            pg = patch[:, :, 1].astype(np.int16)
+            pr = patch[:, :, 2].astype(np.int16)
+            return float(((pr > 50) & (pg > 20) & ((pr - pb) > 22) & (pr >= pg)).mean())
+
+        # Caso directo: recorte individual del ícono FSR
+        if w <= 48 and h <= 48 and w >= 12 and h >= 12:
+            if _orange_ratio(bgr) >= 0.025:
+                cls = _classify_fsr_patch_ready(bgr)
+                return {"box": (0, 0, int(w), int(h)), "score": 1.0, **cls}
+            if _dark_warm_ratio(bgr) >= 0.020:
+                cls = _classify_fsr_patch_ready(bgr)
+                return {
+                    "box": (0, 0, int(w), int(h)),
+                    "score": 1.0,
+                    **cls,
+                    "ready": False,
+                    "on_cd": True,
+                    "reason": "darkened_match",
+                }
+            return None
+
+        tmpl = _get_fsr_template_bgr()
+        if tmpl is None or w < 220 or h < 140:
+            return None
+
+        if region is not None:
+            rx0, ry0, rx1, ry1 = [int(v) for v in region]
+            rw = max(1, rx1 - rx0)
+            rh = max(1, ry1 - ry0)
+            x0 = max(0, rx0 + int(rw * 0.42))
+            y0 = max(0, ry0 + int(rh * 0.72))
+            x1 = min(w, rx1)
+            y1 = min(h, ry1)
+        else:
+            vp = detect_game_viewport_cv(bgr)
+            if vp is not None and vp.get("rect"):
+                gx, gy, gw, gh = vp["rect"]
+                x0 = max(0, gx + int(gw * 0.42))
+                y0 = max(0, gy + int(gh * 0.72))
+                x1 = min(w, gx + gw)
+                y1 = min(h, gy + gh)
+            else:
+                x0 = max(0, int(w * 0.40))
+                y0 = max(0, int(h * 0.72))
+                x1 = w
+                y1 = h
+
+        best_score = 0.0
+        best_box = None
+        roi = bgr[y0:y1, x0:x1]
+        if roi.shape[1] >= 18 and roi.shape[0] >= 14:
+            for sc in (0.70, 0.78, 0.85, 0.92, 1.0, 1.08, 1.18, 1.30, 1.45):
+                tw = max(10, int(round(tmpl.shape[1] * sc)))
+                th = max(8, int(round(tmpl.shape[0] * sc)))
+                if tw >= roi.shape[1] or th >= roi.shape[0]:
+                    continue
+                t_rs = cv2.resize(tmpl, (tw, th), interpolation=cv2.INTER_AREA if sc < 1.0 else cv2.INTER_CUBIC)
+                res = cv2.matchTemplate(roi, t_rs, cv2.TM_CCOEFF_NORMED)
+                res = np.nan_to_num(res, nan=0.0, posinf=0.0, neginf=0.0)
+                _minv, maxv, _minl, maxl = cv2.minMaxLoc(res)
+                if maxv > best_score:
+                    full_w = int(round(tw / 0.85))
+                    full_h = int(round(th / 0.60))
+                    fx = max(0, min(w - full_w, x0 + int(maxl[0]) - int(round(full_w * 0.10))))
+                    fy = max(0, min(h - full_h, y0 + int(maxl[1]) - int(round(full_h * 0.35))))
+                    best_score = float(maxv)
+                    best_box = (int(fx), int(fy), int(full_w), int(full_h))
+
+        # Caso A: Match fuerte/brillante
+        if best_box is not None and best_score >= 0.72:
+            fx, fy, fw, fh = best_box
+            patch = bgr[fy:fy + fh, fx:fx + fw]
+            if _orange_ratio(patch) >= 0.025:
+                cls = _classify_fsr_patch_ready(patch)
+                return {"box": best_box, "score": float(best_score), **cls}
+            if _dark_warm_ratio(patch) >= 0.020:
+                cls = _classify_fsr_patch_ready(patch)
+                return {
+                    "box": best_box,
+                    "score": float(best_score),
+                    **cls,
+                    "ready": False,
+                    "on_cd": True,
+                    "reason": "darkened_match",
+                }
+
+        # Caso B: Match oscurecido o parcialmente tapado por dígito de CD
+        if best_box is not None and best_score >= 0.56:
+            fx, fy, fw, fh = best_box
+            patch = bgr[fy:fy + fh, fx:fx + fw]
+            if _dark_warm_ratio(patch) >= 0.020:
+                cls = _classify_fsr_patch_ready(patch)
+                return {
+                    "box": best_box,
+                    "score": float(best_score),
+                    **cls,
+                    "ready": False,
+                    "on_cd": True,
+                    "reason": "darkened_cd_match",
+                }
+
+        # Caso C: Posición cacheada del slot FSR (solo para confirmar CD, nunca READY)
+        if hint_box is not None and len(hint_box) == 4:
+            hx, hy, hw, hh = [int(round(v)) for v in hint_box]
+            hx0 = max(0, hx)
+            hy0 = max(0, hy)
+            hx1 = min(w, hx + hw)
+            hy1 = min(h, hy + hh)
+            if (hx1 - hx0) >= 10 and (hy1 - hy0) >= 10:
+                h_patch = bgr[hy0:hy1, hx0:hx1]
+                cls = _classify_fsr_patch_ready(h_patch)
+                if not cls["ready"]:
+                    return {
+                        "box": (int(hx0), int(hy0), int(hx1 - hx0), int(hy1 - hy0)),
+                        "score": float(best_score),
+                        **cls,
+                        "ready": False,
+                        "on_cd": True,
+                        "reason": "hint_box_cd",
+                    }
+        return None
+    except Exception:
+        return None
+
+
+def save_diagnostic_snapshot_cv(img, diag, reason, debug_dir, max_files=15):
+    """Guarda una captura anotada JPEG en debug_cv/ y mantiene como máximo max_files archivos."""
+    if not CV_AVAILABLE or img is None:
+        return None
+    try:
+        os.makedirs(debug_dir, exist_ok=True)
+        canvas = to_bgr(img).copy()
+        state = (diag or {}).get("state", "UNKNOWN")
+        pos = (diag or {}).get("pos")
+        details = (diag or {}).get("details") or {}
+
+        if "panel" in details and details["panel"]:
+            x0, y0, x1, y1 = details["panel"]
+            cv2.rectangle(canvas, (x0, y0), (x1, y1), (255, 190, 0), 2)
+        if "card" in details and details["card"]:
+            x0, y0, x1, y1 = details["card"]
+            cv2.rectangle(canvas, (x0, y0), (x1, y1), (0, 230, 120), 2)
+        if pos is not None:
+            px, py = int(pos[0]), int(pos[1])
+            cv2.circle(canvas, (px, py), 10, (0, 0, 255), 2)
+            cv2.line(canvas, (px - 14, py), (px + 14, py), (0, 0, 255), 1)
+            cv2.line(canvas, (px, py - 14), (px, py + 14), (0, 0, 255), 1)
+
+        label = f"OpenCV: {state} | {reason}"
+        cv2.rectangle(canvas, (0, 0), (canvas.shape[1], 28), (15, 18, 22), -1)
+        cv2.putText(canvas, label[:95], (8, 19), cv2.FONT_HERSHEY_SIMPLEX, 0.52, (0, 230, 180), 1, cv2.LINE_AA)
+
+        ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+        slug = re.sub(r"[^a-zA-Z0-9]+", "_", str(reason or "err")).strip("_")[:28] or "err"
+        out_path = os.path.join(debug_dir, f"err_{ts}_{slug}.jpg")
+        cv2.imwrite(out_path, canvas, [int(cv2.IMWRITE_JPEG_QUALITY), 86])
+
+        # Rotación para no llenar el disco
+        files = sorted(
+            [os.path.join(debug_dir, fn) for fn in os.listdir(debug_dir) if fn.endswith(".jpg")],
+            key=os.path.getmtime,
+        )
+        while len(files) > max_files:
+            old = files.pop(0)
+            try:
+                os.remove(old)
+            except Exception:
+                pass
+        return out_path
+    except Exception:
+        return None
