@@ -1831,7 +1831,7 @@ def _classify_fsr_patch_ready(patch):
         wb >= 0.28
         and v_mean >= 165.0
         and tr_dark <= 0.14
-        and tr_bright >= 0.55
+        and tr_bright >= 0.45
         and tr_mean >= 175.0
         and bright_orange >= 0.025
         and dark_ratio <= 0.45
@@ -1928,7 +1928,7 @@ def detect_fsr_icon_cv(img, region=None, hint_box=None):
         best_box = None
         roi = bgr[y0:y1, x0:x1]
         if roi.shape[1] >= 18 and roi.shape[0] >= 14:
-            for sc in (0.70, 0.78, 0.85, 0.92, 1.0, 1.08, 1.18, 1.30, 1.45):
+            for sc in (0.52, 0.60, 0.70, 0.78, 0.85, 0.92, 1.0, 1.08, 1.18, 1.30, 1.45):
                 tw = max(10, int(round(tmpl.shape[1] * sc)))
                 th = max(8, int(round(tmpl.shape[0] * sc)))
                 if tw >= roi.shape[1] or th >= roi.shape[0]:

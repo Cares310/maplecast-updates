@@ -1,8 +1,8 @@
 // ==UserScript==
-// @name         InariBot to MapleCast Live Bridge
+// @name         InariBot to Soni3Laws Live Bridge
 // @namespace    http://tampermonkey.net/
-// @version      5.5
-// @description  Extrae en tiempo real regiones, mapas (incl. Burning y etiquetas <Main Process 1> sin escapar), canales (CH.1-31), solicitudes FSR (priorizando ChXX explícito), alertas rojas/quejas, SOS y separación estricta por cuenta/worker (incl. workers vacíos/PAUSED como SALUS 0 maps · 0 ch) desde inaribot.io/worker y pulsa automáticamente ✓ +FSR (.fsr-row .fa) SOLO dentro de la sección del worker correspondiente.
+// @version      5.6
+// @description  Extrae en tiempo real regiones, mapas (incl. Burning y etiquetas <Main Process 1> sin escapar), canales (CH.1-31), solicitudes FSR (priorizando ChXX explícito), alertas rojas/quejas, SOS y separación estricta por cuenta/worker (incl. workers vacíos/PAUSED como SALUS 0 maps · 0 ch) desde inaribot.io/worker y pulsa automáticamente ✓ +FSR (.fsr-row .fa) de forma instantánea (long-poll) SOLO dentro de la sección del worker correspondiente.
 // @author       MaxiV Studio
 // @match        https://inaribot.io/*
 // @match        http://inaribot.io/*
@@ -26,6 +26,7 @@
     let debounceTimer = null;
     const handledCmdIds = new Set();
     const cmdAttempts = new Map();
+    let longPollActive = false;
 
     function isBtnActionable(el) {
         if (!el || el.nodeType !== 1 || el.disabled === true) return false;
@@ -607,7 +608,7 @@
         const primary = workers.find(w => w.maps.length > 0) || workers[0];
 
         return {
-            source: "inaribot_dom_v5.5",
+            source: "inaribot_dom_v5.6",
             timestamp: Date.now(),
             worker: primary.name,
             maps: primary.maps,
@@ -785,6 +786,7 @@
         if (chosenS0) {
             try {
                 triggerRealClick(chosenS0.el);
+                Promise.resolve().then(() => sendSync(true));
                 setTimeout(() => sendSync(true), 450);
                 return { ok: true, detail: `clicked_${chosenS0.stage}_${cmd.map || targetKey}_ch${targetCh || 0}` };
             } catch (err) {
@@ -882,6 +884,7 @@
         const chosen = candidates[0];
         try {
             triggerRealClick(chosen.el);
+            Promise.resolve().then(() => sendSync(true));
             setTimeout(() => sendSync(true), 450);
             return { ok: true, detail: `clicked_${chosen.stage}_${cmd.map || targetKey}_ch${targetCh || 0}` };
         } catch (err) {
@@ -918,6 +921,8 @@
                             null,
                             null
                         );
+                    } else if (n === 1) {
+                        Promise.resolve().then(() => pollBridgeCommands());
                     }
                 }
             } else {
@@ -938,6 +943,64 @@
                 handleBridgeCommands(data.commands);
             }
         }, null);
+    }
+
+    function startCommandLongPoll() {
+        if (longPollActive) return;
+        longPollActive = true;
+        const runLongPoll = () => {
+            const t0 = Date.now();
+            const lpUrl = `${COMMANDS_URL}?wait=20`;
+            const scheduleNext = (hadCmds, ok) => {
+                const elapsed = Date.now() - t0;
+                if (!ok) {
+                    setTimeout(runLongPoll, 2000);
+                    return;
+                }
+                if (hadCmds || elapsed >= 1000) {
+                    Promise.resolve().then(runLongPoll);
+                } else {
+                    setTimeout(runLongPoll, 1000);
+                }
+            };
+            if (typeof GM_xmlhttpRequest !== "undefined") {
+                GM_xmlhttpRequest({
+                    method: "GET",
+                    url: lpUrl,
+                    timeout: 26000,
+                    onload: function(res) {
+                        if (res.status >= 200 && res.status < 300) {
+                            let hadCmds = false;
+                            try {
+                                const data = JSON.parse(res.responseText || "{}");
+                                if (data && Array.isArray(data.commands) && data.commands.length > 0) {
+                                    hadCmds = true;
+                                    handleBridgeCommands(data.commands);
+                                }
+                            } catch (_e) {}
+                            scheduleNext(hadCmds, true);
+                        } else {
+                            scheduleNext(false, false);
+                        }
+                    },
+                    onerror: function() { scheduleNext(false, false); },
+                    ontimeout: function() { scheduleNext(false, true); },
+                });
+            } else {
+                fetch(lpUrl, { method: "GET" })
+                    .then(r => r.ok ? r.json() : Promise.reject())
+                    .then(data => {
+                        let hadCmds = false;
+                        if (data && Array.isArray(data.commands) && data.commands.length > 0) {
+                            hadCmds = true;
+                            handleBridgeCommands(data.commands);
+                        }
+                        scheduleNext(hadCmds, true);
+                    })
+                    .catch(() => scheduleNext(false, false));
+            }
+        };
+        runLongPoll();
     }
 
     function pollBridgeCommandsThrottled() {
@@ -1001,7 +1064,7 @@
                 }
             },
             function() {
-                showBadge("🟡 Live Board desconectado (Abre MapleCast Live Board)", "#FFD54F");
+                showBadge("🟡 Live Board desconectado (Abre Soni3Laws)", "#FFD54F");
             }
         );
 
@@ -1036,7 +1099,8 @@
     }
 
     setInterval(() => sendSync(false), 2500);
-    setInterval(pollBridgeCommands, 1000);
+    setInterval(pollBridgeCommands, 1500);
+    startCommandLongPoll();
     setTimeout(() => sendSync(true), 800);
-    console.log("[MapleCast Live Bridge v5.3] Listo en inaribot.io/worker -> 127.0.0.1:8766 (FSR .fsr-row .fa + anti-throttle)");
+    console.log("[Soni3Laws Live Bridge v5.6] Listo en inaribot.io/worker -> 127.0.0.1:8766 (long-poll instantáneo + FSR .fsr-row .fa)");
 })();

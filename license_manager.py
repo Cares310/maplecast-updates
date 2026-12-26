@@ -291,16 +291,16 @@ def _draw_maxiv_credit_tk(parent, variant="dark"):
 def show_license_activation_dialog(parent, data_dir, app_version="1.1.0", theme="dark", allow_cancel=False, logo_png=None):
     """Diálogo modal de activación de licencia adaptado a modo oscuro/claro."""
     is_dark = (str(theme).lower() != "light")
-    BG = "#0D1117" if is_dark else "#F1F5F9"
-    CARD = "#141B24" if is_dark else "#FFFFFF"
-    BORDER = "#243040" if is_dark else "#CBD5E1"
-    INPUT_BG = "#10161F" if is_dark else "#FFFFFF"
-    INPUT_BD = "#2D3B4F" if is_dark else "#CBD5E1"
+    BG = "#0B0E14" if is_dark else "#F5F6FA"
+    CARD = "#121620" if is_dark else "#FFFFFF"
+    BORDER = "#222B3B" if is_dark else "#DFE4EE"
+    INPUT_BG = "#0E121A" if is_dark else "#FFFFFF"
+    INPUT_BD = "#293447" if is_dark else "#D5DCE8"
     TEXT = "#F1F5F9" if is_dark else "#0F172A"
-    SEC = "#94A3B8" if is_dark else "#475569"
-    BRAND = "#F59E0B" if is_dark else "#D97706"
-    BTN_BG = "#1D2736" if is_dark else "#E2E8F0"
-    BTN_FG = "#E2E8F0" if is_dark else "#0F172A"
+    SEC = "#9AA6B8" if is_dark else "#475569"
+    BRAND = "#E8C476" if is_dark else "#9A6B16"
+    BTN_BG = "#19202D" if is_dark else "#F3F5F9"
+    BTN_FG = "#E2E8F0" if is_dark else "#1E293B"
     OK_FG = "#34D399" if is_dark else "#047857"
     ERR_FG = "#F87171" if is_dark else "#B91C1C"
 
@@ -309,7 +309,7 @@ def show_license_activation_dialog(parent, data_dir, app_version="1.1.0", theme=
     result_holder = {"res": None}
 
     win = tk.Toplevel(parent)
-    win.title("Activación de Licencia · MapleCast")
+    win.title("Activación de Licencia · Soni3Laws")
     try:
         sw = int(win.winfo_screenwidth())
         sh = int(win.winfo_screenheight())
@@ -353,11 +353,11 @@ def show_license_activation_dialog(parent, data_dir, app_version="1.1.0", theme=
     card = tk.Frame(win, bg=CARD, highlightbackground=BORDER, highlightthickness=1, padx=14, pady=12)
     card.pack(fill="x", padx=18)
 
-    status_var = tk.StringVar(value=cur_res.get("reason") or "Ingresa tu clave para activar MapleCast.")
+    status_var = tk.StringVar(value=cur_res.get("reason") or "Ingresa tu clave para activar Soni3Laws.")
     status_lbl = tk.Label(card, textvariable=status_var, font=("Segoe UI", 8), fg=(OK_FG if cur_res.get("valid") else SEC), bg=CARD, anchor="w", justify="left", wraplength=420)
     status_lbl.pack(fill="x", pady=(0, 10))
 
-    tk.Label(card, text="ID de esta PC (envíalo para emitir tu clave):", font=("Segoe UI", 7, "bold"), fg=SEC, bg=CARD, anchor="w").pack(fill="x")
+    tk.Label(card, text="ID de esta PC", font=("Segoe UI", 7, "bold"), fg=SEC, bg=CARD, anchor="w").pack(fill="x")
     hw_row = tk.Frame(card, bg=CARD)
     hw_row.pack(fill="x", pady=(3, 10))
     hw_entry = tk.Entry(
@@ -384,7 +384,7 @@ def show_license_activation_dialog(parent, data_dir, app_version="1.1.0", theme=
         font=("Segoe UI", 8, "bold"), padx=10, pady=4,
     ).pack(side="right", padx=(8, 0))
 
-    tk.Label(card, text="Clave de Licencia (MC1....):", font=("Segoe UI", 7, "bold"), fg=SEC, bg=CARD, anchor="w").pack(fill="x")
+    tk.Label(card, text="Clave de Licencia", font=("Segoe UI", 7, "bold"), fg=SEC, bg=CARD, anchor="w").pack(fill="x")
     key_var = tk.StringVar(value=load_saved_license(data_dir))
     key_entry = tk.Entry(
         card, textvariable=key_var, font=("Consolas", 8), bg=INPUT_BG, fg=TEXT,
@@ -421,7 +421,8 @@ def show_license_activation_dialog(parent, data_dir, app_version="1.1.0", theme=
         ).pack(side="right", padx=(8, 0))
     tk.Button(
         btn_row, text="Activar Licencia", command=_activate,
-        bg="#10B981", fg="#041710", relief="flat", bd=0, cursor="hand2",
+        bg="#16A368", fg="#FFFFFF", activebackground="#1DB878", activeforeground="#FFFFFF",
+        relief="flat", bd=0, cursor="hand2",
         font=("Segoe UI", 8, "bold"), padx=14, pady=5,
     ).pack(side="right")
 

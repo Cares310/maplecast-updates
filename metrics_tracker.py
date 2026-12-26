@@ -1,15 +1,41 @@
 """
-Módulo de métricas reales de sesión, historial persistente y estimador de carga en vivo
-para MapleCast Live Board v1.1.0.
-Thread-safe, sin dependencias externas.
+Módulo de métricas reales de sesión, registro de errores/soluciones, auto-aprendizaje,
+gráficos PNG para Discord y estimador de carga en vivo para Soni3Laws.
+Thread-safe, sin dependencias obligatorias externas.
 """
 
 import collections
 import csv
+import io
 import json
 import os
+import re
 import threading
 import time
+
+try:
+    from PIL import Image, ImageDraw, ImageFont
+except Exception:
+    Image = None
+    ImageDraw = None
+    ImageFont = None
+
+
+ERROR_KIND_LABELS = {
+    "map_error": "Error de mapa",
+    "channel_error": "Error de canal",
+    "minimap_mismatch": "Mapa incorrecto",
+    "clipboard": "Portapapeles",
+    "death": "Muerte",
+    "esc_menu": "Menú Escape",
+    "go_now": "Ruta (Go Now)",
+    "relogin": "Reconexión",
+    "fsr_fail": "FSR",
+    "guardian": "Guardián",
+    "map_recovered": "Recuperado",
+    "exception": "Excepción",
+    "other": "Incidente",
+}
 
 
 class SessionMetricsTracker:
@@ -22,6 +48,8 @@ class SessionMetricsTracker:
         self._lock = threading.RLock()
         self.history_path = history_path
         self.lifetime = self._empty_lifetime()
+        self._persisted_events = []
+        self.learned_rules = {}
         self._load_history()
         self.reset()
 
@@ -69,6 +97,14 @@ class SessionMetricsTracker:
                                 base[k] = 0
                     self.lifetime = base
                     self._roll_day_locked()
+                    ev_raw = data.get("recent_events")
+                    if isinstance(ev_raw, list):
+                        self._persisted_events = [e for e in ev_raw if isinstance(e, dict)][-40:]
+                    lr_raw = data.get("learned_rules")
+                    if isinstance(lr_raw, dict):
+                        self.learned_rules = {
+                            str(k): dict(v) for k, v in lr_raw.items() if isinstance(v, dict)
+                        }
         except Exception:
             pass
 
@@ -76,7 +112,13 @@ class SessionMetricsTracker:
         if not self.history_path:
             return
         try:
-            payload = json.dumps(self.lifetime, indent=2, ensure_ascii=False)
+            save_obj = dict(self.lifetime)
+            if hasattr(self, "recent_events"):
+                save_obj["recent_events"] = list(self.recent_events)[-40:]
+            else:
+                save_obj["recent_events"] = list(self._persisted_events)[-40:]
+            save_obj["learned_rules"] = dict(getattr(self, "learned_rules", None) or {})
+            payload = json.dumps(save_obj, indent=2, ensure_ascii=False)
             tmp = self.history_path + ".tmp"
             with open(tmp, "w", encoding="utf-8") as f:
                 f.write(payload)
@@ -132,6 +174,9 @@ class SessionMetricsTracker:
             self.teleport_times = collections.deque(maxlen=80)
             self.channel_times = collections.deque(maxlen=80)
             self.per_map = {}
+            self.recent_events = collections.deque(list(getattr(self, "_persisted_events", ()) or ()), maxlen=100)
+            self.error_breakdown = {}
+            self._error_counts = {}
 
     def _ensure_map_locked(self, map_key, label=None):
         k = str(map_key or "").strip().lower()
@@ -322,6 +367,234 @@ class SessionMetricsTracker:
             elif kind == "exception":
                 self.exceptions_caught += 1
 
+    @staticmethod
+    def _norm_key(val):
+        return re.sub(r"[^a-z0-9]", "", str(val or "").lower())
+
+    @staticmethod
+    def _rule_id(rule_type, map_key="", channel=None):
+        mk = re.sub(r"[^a-z0-9]", "", str(map_key or "").lower()) or "global"
+        if rule_type == "strict_channel" and channel is not None:
+            try:
+                return f"{rule_type}:{mk}:{int(channel)}"
+            except (TypeError, ValueError):
+                return f"{rule_type}:{mk}:0"
+        return f"{rule_type}:{mk}"
+
+    def _evaluate_learning_locked(self, kind, map_key="", map_label="", channel=None):
+        """Genera o refuerza reglas persistentes cuando un error se repite >= 2 veces."""
+        mk = self._norm_key(map_key or map_label)
+        if not mk:
+            return ""
+        ch_int = None
+        if channel is not None:
+            try:
+                ch_int = int(channel)
+                if not (1 <= ch_int <= 31):
+                    ch_int = None
+            except (TypeError, ValueError):
+                ch_int = None
+
+        target_pair = (mk, ch_int) if (kind == "channel_error" and ch_int is not None) else (mk, 0)
+        ck = (kind, target_pair)
+        self._error_counts[ck] = int(self._error_counts.get(ck, 0)) + 1
+        cnt = self._error_counts[ck]
+        if cnt < 2:
+            return ""
+
+        label_disp = str(map_label or mk)
+        rule_spec = None
+        if kind in ("map_error", "minimap_mismatch"):
+            rule_spec = (
+                "strict_map",
+                mk,
+                None,
+                label_disp,
+                "Error de mapa" if kind == "map_error" else "Minimapa",
+                "Pausa extra (+0.35s) al hacer teleport.",
+            )
+        elif kind == "channel_error" and ch_int is not None:
+            rule_spec = (
+                "strict_channel",
+                mk,
+                ch_int,
+                f"{label_disp} · CH.{ch_int:02d}",
+                "Error de canal",
+                "Verificación estricta + confirmar Frenzy.",
+            )
+        elif kind == "death":
+            rule_spec = (
+                "death_prone_map",
+                mk,
+                None,
+                label_disp,
+                "Muertes",
+                "Buff defensivo + confirmar Frenzy.",
+            )
+        elif kind == "clipboard":
+            rule_spec = (
+                "clipboard_guard_map",
+                mk,
+                None,
+                label_disp,
+                "Portapapeles",
+                "Limpieza extra de portapapeles al pegar.",
+            )
+
+        if rule_spec is None:
+            return ""
+        rtype, r_mk, r_ch, t_disp, issue_lbl, action_desc = rule_spec
+        rid = self._rule_id(rtype, r_mk, r_ch)
+        now = time.time()
+        existing = self.learned_rules.get(rid)
+        if existing is None:
+            self.learned_rules[rid] = {
+                "id": rid,
+                "rule_type": rtype,
+                "map_key": r_mk,
+                "channel": r_ch,
+                "target": t_disp,
+                "issue": issue_lbl,
+                "action_desc": action_desc,
+                "trigger_count": cnt,
+                "prevented_count": 0,
+                "created_at": now,
+                "updated_at": now,
+            }
+        else:
+            existing["target"] = t_disp
+            existing["trigger_count"] = max(int(existing.get("trigger_count", 0)), cnt)
+            existing["updated_at"] = now
+        return rid
+
+    def record_event(
+        self,
+        kind,
+        title,
+        cause,
+        solution,
+        map_key="",
+        map_label="",
+        channel=None,
+        resolved=True,
+        rule_learned="",
+    ):
+        """Registra un incidente con su causa, solución aplicada y evalúa auto-aprendizaje."""
+        with self._lock:
+            k_norm = str(kind or "other").strip().lower()
+            if k_norm not in ERROR_KIND_LABELS:
+                k_norm = "other"
+            mk = self._norm_key(map_key or map_label)
+            ch_val = None
+            if channel is not None:
+                try:
+                    c_i = int(channel)
+                    if 1 <= c_i <= 31:
+                        ch_val = c_i
+                except (TypeError, ValueError):
+                    ch_val = str(channel).strip()[:16] or None
+
+            learned_id = rule_learned
+            if not learned_id and k_norm != "map_recovered":
+                learned_id = self._evaluate_learning_locked(
+                    k_norm, map_key=mk, map_label=map_label, channel=ch_val
+                )
+
+            ev = {
+                "ts": time.time(),
+                "kind": k_norm,
+                "title": str(title or ERROR_KIND_LABELS[k_norm])[:80],
+                "cause": str(cause or "")[:180],
+                "solution": str(solution or "")[:180],
+                "map_key": mk,
+                "map_label": str(map_label or "")[:64],
+                "channel": ch_val,
+                "resolved": bool(resolved),
+                "rule_learned": str(learned_id or ""),
+            }
+            self.recent_events.append(ev)
+            self._persisted_events = list(self.recent_events)[-40:]
+
+            if k_norm != "map_recovered":
+                bd = self.error_breakdown.get(k_norm)
+                if bd is None:
+                    bd = {"count": 0, "resolved": 0}
+                    self.error_breakdown[k_norm] = bd
+                bd["count"] += 1
+                if resolved:
+                    bd["resolved"] += 1
+            self._save_history_locked()
+            return ev
+
+    def has_rule(self, rule_type, map_key="", channel=None):
+        with self._lock:
+            rid = self._rule_id(rule_type, map_key, channel)
+            return rid in self.learned_rules
+
+    def record_rule_prevented(self, rule_type, map_key="", channel=None):
+        with self._lock:
+            rid = self._rule_id(rule_type, map_key, channel)
+            rule = self.learned_rules.get(rid)
+            if rule is None:
+                return False
+            rule["prevented_count"] = int(rule.get("prevented_count", 0)) + 1
+            rule["updated_at"] = time.time()
+            self._save_history_locked()
+            return True
+
+    def get_learned_rules(self):
+        with self._lock:
+            items = [dict(v) for v in self.learned_rules.values()]
+            items.sort(key=lambda r: (-int(r.get("trigger_count", 0)), -int(r.get("prevented_count", 0)), str(r.get("target", ""))))
+            return items
+
+    def clear_learned_rules(self):
+        with self._lock:
+            self.learned_rules = {}
+            self._error_counts = {}
+            self._save_history_locked()
+
+    def clear_strict_channel_rules(self, map_key, channels=None):
+        """Elimina reglas strict_channel (y contadores de channel_error) para un mapa o canales que salieron de la web."""
+        mk = self._norm_key(map_key)
+        if not mk:
+            return False
+        removed = False
+        with self._lock:
+            if channels is None:
+                for rid in [
+                    k for k, v in self.learned_rules.items()
+                    if v.get("rule_type") == "strict_channel" and self._norm_key(v.get("map_key")) == mk
+                ]:
+                    self.learned_rules.pop(rid, None)
+                    removed = True
+                for ck in [
+                    k for k in self._error_counts.keys()
+                    if isinstance(k, tuple) and len(k) == 2 and k[0] == "channel_error"
+                    and isinstance(k[1], tuple) and len(k[1]) == 2 and k[1][0] == mk
+                ]:
+                    self._error_counts.pop(ck, None)
+                    removed = True
+            else:
+                for ch in channels:
+                    try:
+                        ch_int = int(ch)
+                    except (TypeError, ValueError):
+                        continue
+                    if not (1 <= ch_int <= 31):
+                        continue
+                    rid = self._rule_id("strict_channel", mk, ch_int)
+                    if rid in self.learned_rules:
+                        self.learned_rules.pop(rid, None)
+                        removed = True
+                    ck = ("channel_error", (mk, ch_int))
+                    if ck in self._error_counts:
+                        self._error_counts.pop(ck, None)
+                        removed = True
+            if removed:
+                self._save_history_locked()
+        return removed
+
     def record_familiar(self, gauge_val=None, recharged=False):
         with self._lock:
             if gauge_val is not None:
@@ -435,6 +708,15 @@ class SessionMetricsTracker:
                 })
             per_map_rows.sort(key=lambda r: (-r["errors"], -r["complaints"], -r["avg_sec"], r["label"].lower()))
 
+            ev_list = list(self.recent_events)
+            ev_total = sum(int(v.get("count", 0)) for v in self.error_breakdown.values())
+            ev_resolved = sum(int(v.get("resolved", 0)) for v in self.error_breakdown.values())
+            res_rate = (100.0 * ev_resolved / ev_total) if ev_total > 0 else 100.0
+            rules_sorted = sorted(
+                [dict(v) for v in self.learned_rules.values()],
+                key=lambda r: (-int(r.get("trigger_count", 0)), -int(r.get("prevented_count", 0)), str(r.get("target", ""))),
+            )
+
             return {
                 "uptime_sec": uptime,
                 "rounds_started": self.rounds_started,
@@ -489,6 +771,12 @@ class SessionMetricsTracker:
                 "round_history": list(self.round_history),
                 "lifetime": dict(self.lifetime),
                 "per_map_rows": per_map_rows,
+                "recent_events": ev_list[-60:],
+                "error_breakdown": {k: dict(v) for k, v in self.error_breakdown.items()},
+                "learned_rules": rules_sorted,
+                "events_total": ev_total,
+                "events_resolved": ev_resolved,
+                "resolution_rate_pct": res_rate,
             }
 
     def export_csv(self, filepath):
@@ -620,7 +908,180 @@ class SessionMetricsTracker:
                 "value": f"Hoy: {lt['today_rounds']}r · {lt['today_channels']}ch · {lt['today_fsr']} FSR\nTotal: {lt['total_rounds']}r · {lt['total_channels']}ch · {lt['total_fsr']} FSR",
                 "inline": True,
             },
+            {
+                "name": "Errores y Soluciones",
+                "value": (
+                    f"Incidentes: **{snap['events_total']}** · Resueltos: **{snap['resolution_rate_pct']:.0f}%**\n"
+                    + (
+                        ", ".join(
+                            f"{ERROR_KIND_LABELS.get(k, k)} ({v['count']})"
+                            for k, v in sorted(snap["error_breakdown"].items(), key=lambda kv: -kv[1]["count"])[:2]
+                        )
+                        if snap["error_breakdown"] else "Sin errores registrados"
+                    )
+                ),
+                "inline": True,
+            },
+            {
+                "name": "Auto-Aprendizaje",
+                "value": (
+                    f"Reglas activas: **{len(snap['learned_rules'])}**\n"
+                    + (
+                        "\n".join(
+                            f"• **{r['target']}**: {r['issue']}"
+                            for r in snap["learned_rules"][:2]
+                        )
+                        if snap["learned_rules"] else "Sin reglas activas aún"
+                    )
+                )[:1024],
+                "inline": True,
+            },
         ]
+
+    def format_errors_report(self, limit=10):
+        snap = self.get_snapshot()
+        evs = list(reversed(snap.get("recent_events") or ()))[:max(1, int(limit))]
+        if not evs:
+            return "✅ **Sin errores registrados.** Soni3Laws no ha detectado incidentes recientes."
+        lines = [f"**Últimos {len(evs)} incidentes y soluciones** (Resolución auto: **{snap['resolution_rate_pct']:.0f}%**):"]
+        for ev in evs:
+            ts_txt = time.strftime("%H:%M:%S", time.localtime(float(ev.get("ts") or 0.0)))
+            st_icon = "✅" if ev.get("resolved") else "⚠️"
+            where = ev.get("map_label") or "General"
+            if ev.get("channel") is not None:
+                ch_s = f"CH.{int(ev['channel']):02d}" if isinstance(ev["channel"], int) else str(ev["channel"])
+                where = f"{where} · {ch_s}"
+            lines.append(
+                f"{st_icon} `{ts_txt}` **{ev.get('title')}** ({where})\n"
+                f"   └ *Causa:* {ev.get('cause') or 'N/D'} · *Solución:* {ev.get('solution') or 'Registrado'}"
+            )
+        return "\n".join(lines)[:3900]
+
+    def format_learning_report(self, limit=10):
+        rules = self.get_learned_rules()[:max(1, int(limit))]
+        if not rules:
+            return "🧠 **Auto-Aprendizaje:** Sin reglas activas aún. Cuando un error se repita 2+ veces en un mismo mapa o canal, Soni3Laws creará una regla preventiva automáticamente."
+        lines = [f"🧠 **Reglas aprendidas activas ({len(rules)}):**"]
+        for r in rules:
+            lines.append(
+                f"• **{r['target']}** — *{r['issue']}* ({r.get('trigger_count', 0)}×)\n"
+                f"   └ Acción: {r['action_desc']} · Evitados: **{r.get('prevented_count', 0)}**"
+            )
+        return "\n".join(lines)[:3900]
+
+    def render_metrics_chart_png_bytes(self, target_sec=510.0):
+        """Genera un gráfico PNG Obsidian Gold (760×360) con rondas y errores/soluciones para Discord."""
+        if Image is None or ImageDraw is None or ImageFont is None:
+            return None
+        try:
+            snap = self.get_snapshot()
+            W, H = 760, 360
+            im = Image.new("RGB", (W, H), "#0B0E14")
+            draw = ImageDraw.Draw(im)
+
+            def _font(sz, bold=False):
+                candidates = (
+                    ["segoeuib.ttf", "arialbd.ttf", "DejaVuSans-Bold.ttf"]
+                    if bold else
+                    ["segoeui.ttf", "arial.ttf", "DejaVuSans.ttf"]
+                )
+                for fn in candidates:
+                    try:
+                        return ImageFont.truetype(fn, sz)
+                    except Exception:
+                        pass
+                return ImageFont.load_default()
+
+            f_title = _font(18, bold=True)
+            f_sub = _font(12, bold=False)
+            f_hdr = _font(12, bold=True)
+            f_sm = _font(10, bold=False)
+            f_sm_b = _font(10, bold=True)
+
+            # Header bar
+            draw.rounded_rectangle((14, 12, W - 14, 62), radius=8, fill="#121620", outline="#222B3B", width=1)
+            draw.text((28, 22), "Soni3Laws · Metricas de Sesion", fill="#E8C476", font=f_title)
+            kpi_txt = (
+                f"Rondas: {snap['rounds_completed']}/{snap['rounds_started']}   "
+                f"CH: {snap['success_rate_pct']:.1f}%   "
+                f"Mapas: {snap['map_success_rate_pct']:.1f}%   "
+                f"Resueltos: {snap['resolution_rate_pct']:.0f}%   "
+                f"Reglas: {len(snap['learned_rules'])}"
+            )
+            draw.text((315, 31), kpi_txt, fill="#CBD5E1", font=f_sub)
+
+            # Left panel: Round durations
+            lx0, ly0, lx1, ly1 = 14, 76, 372, H - 16
+            draw.rounded_rectangle((lx0, ly0, lx1, ly1), radius=8, fill="#121620", outline="#222B3B", width=1)
+            draw.text((lx0 + 14, ly0 + 12), "Historial de rondas", fill="#F1F5F9", font=f_hdr)
+            px0, py0, px1, py1 = lx0 + 44, ly0 + 42, lx1 - 16, ly1 - 38
+            draw.line((px0, py1, px1, py1), fill="#283447", width=1)
+
+            rows = list(snap.get("round_history") or ())[-15:]
+            if not rows:
+                draw.text(((px0 + px1) // 2 - 68, (py0 + py1) // 2 - 6), "Sin rondas registradas", fill="#64748B", font=f_sub)
+            else:
+                max_val = max(float(target_sec or 60.0) * 1.15, max(float(r["duration_sec"]) for r in rows) * 1.15, 30.0)
+                if target_sec and target_sec > 0:
+                    ty = int(py1 - (py1 - py0) * min(1.0, float(target_sec) / max_val))
+                    for dx in range(px0, px1, 10):
+                        draw.line((dx, ty, min(px1, dx + 6), ty), fill="#60A5FA", width=1)
+                    tm, ts = divmod(int(round(target_sec)), 60)
+                    draw.text((lx0 + 8, ty - 6), f"{tm}:{ts:02d}", fill="#60A5FA", font=f_sm_b)
+                slot_w = (px1 - px0) / max(1, len(rows))
+                bw = max(8, min(22, int(slot_w * 0.66)))
+                for idx, r in enumerate(rows):
+                    dur = max(0.0, float(r["duration_sec"]))
+                    bh = max(3, int((py1 - py0) * min(1.0, dur / max_val)))
+                    cx = int(px0 + idx * slot_w + slot_w / 2.0)
+                    col = "#EF4444" if r.get("aborted") else ("#F59E0B" if (r.get("errors", 0) > 0 or r.get("recovered", 0) > 0) else "#16A368")
+                    draw.rectangle((cx - bw // 2, py1 - bh, cx + bw // 2, py1), fill=col)
+                    draw.text((cx - 7, py1 + 6), f"#{r.get('round', idx + 1)}", fill="#64748B", font=f_sm)
+
+            draw.text((lx0 + 14, ly1 - 20), "Limpia", fill="#34D399", font=f_sm)
+            draw.text((lx0 + 70, ly1 - 20), "Recup./Err", fill="#F59E0B", font=f_sm)
+            draw.text((lx0 + 150, ly1 - 20), "Abortada", fill="#F87171", font=f_sm)
+            draw.text((lx0 + 220, ly1 - 20), "Meta ciclo", fill="#60A5FA", font=f_sm)
+
+            # Right panel: Error types vs auto-resolved
+            rx0, ry0, rx1, ry1 = 388, 76, W - 14, H - 16
+            draw.rounded_rectangle((rx0, ry0, rx1, ry1), radius=8, fill="#121620", outline="#222B3B", width=1)
+            draw.text((rx0 + 14, ry0 + 12), "Errores vs Soluciones auto", fill="#F1F5F9", font=f_hdr)
+            draw.text((rx1 - 88, ry0 + 13), f"{snap['resolution_rate_pct']:.0f}% ok", fill="#34D399", font=f_sm_b)
+
+            bd_items = sorted(
+                snap.get("error_breakdown", {}).items(),
+                key=lambda kv: (-int(kv[1].get("count", 0)), kv[0]),
+            )[:7]
+            if not bd_items:
+                draw.text((rx0 + 110, (ry0 + ry1) // 2 - 6), "Sin errores registrados", fill="#34D399", font=f_sub)
+            else:
+                max_c = max(1, max(int(v.get("count", 0)) for _, v in bd_items))
+                bx0, bx1 = rx0 + 118, rx1 - 54
+                y_cur = ry0 + 46
+                row_h = 30
+                for kind, info in bd_items:
+                    cnt = int(info.get("count", 0))
+                    res = int(info.get("resolved", 0))
+                    lbl = ERROR_KIND_LABELS.get(kind, kind)[:15]
+                    draw.text((rx0 + 14, y_cur + 2), lbl, fill="#CBD5E1", font=f_sm_b)
+                    draw.rounded_rectangle((bx0, y_cur + 3, bx1, y_cur + 17), radius=3, fill="#1A2232")
+                    tw = max(4, int((bx1 - bx0) * (cnt / float(max_c))))
+                    draw.rounded_rectangle((bx0, y_cur + 3, bx0 + tw, y_cur + 17), radius=3, fill="#F59E0B")
+                    if res > 0:
+                        rw = max(4, int((bx1 - bx0) * (min(cnt, res) / float(max_c))))
+                        draw.rounded_rectangle((bx0, y_cur + 3, bx0 + rw, y_cur + 17), radius=3, fill="#16A368")
+                    draw.text((bx1 + 8, y_cur + 2), f"{res}/{cnt}", fill="#9AA6B8", font=f_sm_b)
+                    y_cur += row_h
+
+            draw.text((rx0 + 14, ry1 - 20), "Verde: resuelto auto", fill="#34D399", font=f_sm)
+            draw.text((rx0 + 142, ry1 - 20), "Ambar: pendiente/alerta", fill="#F59E0B", font=f_sm)
+
+            buf = io.BytesIO()
+            im.save(buf, format="PNG", optimize=True)
+            return buf.getvalue()
+        except Exception:
+            return None
 
     def format_text_report(self):
         snap = self.get_snapshot()
@@ -628,7 +1089,7 @@ class SessionMetricsTracker:
         cap_m, cap_ch = self.estimate_8min_capacity()
         fam_txt = f"{snap['last_familiar_gauge']}/2000" if snap["last_familiar_gauge"] is not None else "Sin leer"
         lines = [
-            "=== MapleCast Live Board v1.1.0 — Métricas de Sesión ===",
+            "=== Soni3Laws — Métricas de Sesión ===",
             f"Tiempo activo: {self._fmt_dur(snap['uptime_sec'])} (utilización activa: {snap['active_utilization_pct']:.1f}%, espera ciudad: {self._fmt_dur(snap['total_town_wait_sec'])})",
             f"Rondas: {snap['rounds_completed']} completadas / {snap['rounds_started']} iniciadas (últ.: {self._fmt_dur(snap['last_round_sec'])}, prom.: {self._fmt_dur(snap['avg_round_sec'])}, mín.: {self._fmt_dur(snap['fastest_round_sec'])}, máx.: {self._fmt_dur(snap['slowest_round_sec'])})",
             f"Racha limpia: {snap['current_clean_streak']} actual · {snap['best_clean_streak']} mejor",
@@ -650,5 +1111,18 @@ class SessionMetricsTracker:
             for r in snap["per_map_rows"][:12]:
                 lines.append(
                     f"  {r['label']}: visitas={r['visits']} ch={r['channels_ok']} ({r['success_pct']:.0f}%) err={r['errors']} quejas={r['complaints']} fsr={r['fsr_count']} prom={r['avg_sec']:.1f}s"
+                )
+        if snap["learned_rules"]:
+            lines.append("--- Reglas Aprendidas ---")
+            for lr in snap["learned_rules"][:10]:
+                lines.append(
+                    f"  {lr['target']}: {lr['issue']} ({lr['trigger_count']}x) -> {lr['action_desc']} [evitados={lr.get('prevented_count', 0)}]"
+                )
+        if snap["recent_events"]:
+            lines.append("--- Últimos Errores y Soluciones ---")
+            for ev in list(reversed(snap["recent_events"]))[:8]:
+                st_lbl = "OK" if ev.get("resolved") else "PEND"
+                lines.append(
+                    f"  [{st_lbl}] {ev.get('title')} ({ev.get('map_label') or 'General'}): {ev.get('cause')} -> {ev.get('solution')}"
                 )
         return "\n".join(lines)

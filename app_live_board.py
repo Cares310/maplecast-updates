@@ -31,7 +31,8 @@ import threading
 import asyncio
 import zipfile
 import platform
-from http.server import HTTPServer, BaseHTTPRequestHandler
+from http.server import HTTPServer, ThreadingHTTPServer, BaseHTTPRequestHandler
+from urllib.parse import urlparse, parse_qs
 import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
 
@@ -53,9 +54,10 @@ except Exception:
     CV_VISION = False
 
 try:
-    from metrics_tracker import SessionMetricsTracker
+    from metrics_tracker import SessionMetricsTracker, ERROR_KIND_LABELS
 except Exception:
     SessionMetricsTracker = None
+    ERROR_KIND_LABELS = {}
 
 try:
     import license_manager
@@ -167,6 +169,7 @@ ROUTE_MEMORY_PATH = os.path.join(DATA_DIR, "map_route_memory.json")
 METRICS_HISTORY_PATH = os.path.join(DATA_DIR, "metrics_history.json")
 MAP_CATALOG_PATH = _resolve_bundle_path("map_catalog.json")
 APP_LOGO_PNG = _resolve_bundle_path("assets", "app_logo.png")
+APP_ICON_PNG = _resolve_bundle_path("assets", "app_icon.png")
 APP_LOGO_ICO = _resolve_bundle_path("assets", "app_logo.ico")
 FSR_LOGO_PNG = _resolve_bundle_path("assets", "fsr_logo.png")
 SKULL_ICON_PNG = _resolve_bundle_path("assets", "skull_icon.png")
@@ -268,137 +271,149 @@ LIVE_REFRESH_INTERVAL_SEC = 15.0
 # Datos de la web con más de 2 min sin actualizarse ya no se consideran "en vivo"
 BRIDGE_STALE_SEC = 120.0
 BRIDGE_CMD_TTL_SEC = 180.0
-APP_VERSION = "1.1.3"
-REQUIRED_USERSCRIPT_MIN_VER = (5, 5)
+APP_NAME = "Soni3Laws"
+APP_VERSION = "1.2.0"
+REQUIRED_USERSCRIPT_MIN_VER = (5, 6)
 PRIORITY_WATCH_ROUNDS = 2
 MAX_CONSECUTIVE_ABORTED_ROUNDS = 3
 GAME_RETURN_MAX_WAIT_SEC = 1800.0
 
 UI_THEMES = {
     "dark": {
-        "BG": "#0D1117",
-        "CARD": "#141B24",
-        "CARD_ALT": "#1A2330",
-        "TAB_BG": "#111720",
-        "TAB_ACTIVE_BG": "#242320",
-        "BORDER": "#263242",
-        "BORDER_HI": "#334358",
-        "DIVIDER": "#1E2938",
-        "INPUT_BG": "#10161F",
-        "INPUT_BD": "#2D3B4F",
+        "BG": "#0B0E14",
+        "CARD": "#121620",
+        "CARD_ALT": "#181E2B",
+        "TAB_BG": "#0F131C",
+        "TAB_ACTIVE_BG": "#1B2130",
+        "BORDER": "#222B3B",
+        "BORDER_HI": "#313E54",
+        "DIVIDER": "#1B2230",
+        "INPUT_BG": "#0E121A",
+        "INPUT_BD": "#293447",
         "TEXT": "#F1F5F9",
-        "SEC": "#94A3B8",
+        "SEC": "#9AA6B8",
         "MUTED": "#64748B",
-        "BRAND": "#F59E0B",
-        "ACCENT": "#F59E0B",
-        "SELECT_BG": "#182B43",
+        "BRAND": "#E8C476",
+        "ACCENT": "#E8C476",
+        "SELECT_BG": "#192A42",
         "SELECT_FG": "#FFFFFF",
-        "HEADING_BG": "#17202D",
-        "HEADING_HOVER": "#1F2B3C",
-        "CHART_BG": "#0F151E",
-        "TRACK_BG": "#1E293B",
-        "AXIS_COL": "#2B3A4E",
-        "SCROLL_BG": "#283548",
-        "SCROLL_HOVER": "#3A4E69",
-        "BTN_BG": "#1D2736",
+        "HEADING_BG": "#151B27",
+        "HEADING_HOVER": "#1E2636",
+        "CHART_BG": "#0D1119",
+        "TRACK_BG": "#1A2232",
+        "AXIS_COL": "#283447",
+        "SCROLL_BG": "#253042",
+        "SCROLL_HOVER": "#374762",
+        "BTN_BG": "#19202D",
         "BTN_FG": "#E2E8F0",
-        "BTN_HOVER": "#263447",
-        "BTN_BD": "#324156",
-        "BLUE_BG": "#1B4D7E",
+        "BTN_HOVER": "#232D3F",
+        "BTN_BD": "#2B364A",
+        "BLUE_BG": "#1D4ED8",
         "BLUE_FG": "#FFFFFF",
-        "BLUE_HOVER": "#24619E",
+        "BLUE_HOVER": "#2563EB",
         "BLUE_BD": "#3B82F6",
-        "VIOLET_BG": "#28183B",
+        "VIOLET_BG": "#261838",
         "VIOLET_FG": "#E879F9",
-        "VIOLET_HOVER": "#382252",
-        "VIOLET_BD": "#7E42B8",
-        "EMERALD_BG": "#0E2B22",
+        "VIOLET_HOVER": "#35214E",
+        "VIOLET_BD": "#743DA8",
+        "EMERALD_BG": "#0D2920",
         "EMERALD_FG": "#34D399",
-        "EMERALD_BD": "#1F6B4E",
-        "AMBER_BG": "#2B210E",
-        "AMBER_FG": "#FBBF24",
-        "AMBER_BD": "#6E4F16",
-        "BLUE_PILL_BG": "#10233A",
+        "EMERALD_BD": "#1D664B",
+        "AMBER_BG": "#291F0D",
+        "AMBER_FG": "#E8C476",
+        "AMBER_BD": "#665021",
+        "BLUE_PILL_BG": "#102138",
         "BLUE_PILL_FG": "#60A5FA",
-        "BLUE_PILL_BD": "#234B78",
-        "RED_BTN_BG": "#2D1519",
+        "BLUE_PILL_BD": "#234673",
+        "RED_BTN_BG": "#2B1418",
         "RED_BTN_FG": "#FCA5A5",
-        "RED_BTN_HOVER": "#3F1D23",
-        "RED_BTN_BD": "#5E2830",
-        "TEAL_BTN_BG": "#0E2520",
+        "RED_BTN_HOVER": "#3C1B22",
+        "RED_BTN_BD": "#5C262F",
+        "TEAL_BTN_BG": "#0D241F",
         "TEAL_BTN_FG": "#2DD4BF",
-        "TEAL_BTN_HOVER": "#143730",
-        "TEAL_BTN_BD": "#1E5246",
-        "INDIGO_BTN_BG": "#1A2140",
+        "TEAL_BTN_HOVER": "#13352E",
+        "TEAL_BTN_BD": "#1E4F44",
+        "INDIGO_BTN_BG": "#19203D",
         "INDIGO_BTN_FG": "#A5B4FC",
-        "INDIGO_BTN_HOVER": "#252E58",
-        "INDIGO_BTN_BD": "#3B4580",
-        "CTA_IDLE_BG": "#10B981",
-        "CTA_IDLE_FG": "#041710",
-        "CTA_IDLE_HOVER": "#34D399",
-        "CTA_IDLE_BD": "#34D399",
+        "INDIGO_BTN_HOVER": "#232D54",
+        "INDIGO_BTN_BD": "#39437A",
+        "CTA_IDLE_BG": "#16A368",
+        "CTA_IDLE_FG": "#FFFFFF",
+        "CTA_IDLE_HOVER": "#1DB878",
+        "CTA_IDLE_BD": "#22C57E",
         "CTA_RUN_BG": "#DC2626",
         "CTA_RUN_FG": "#FFFFFF",
         "CTA_RUN_HOVER": "#EF4444",
         "CTA_RUN_BD": "#F87171",
-        "IDLE_PILL_BG": "#1A2330",
+        "IDLE_PILL_BG": "#181E2B",
         "IDLE_PILL_FG": "#94A3B8",
-        "IDLE_PILL_BD": "#2D3B4F",
-        "CHECK_SELECT": "#16202E",
-        "STATUS_FG": "#8A99AE",
+        "IDLE_PILL_BD": "#2B364A",
+        "CHECK_SELECT": "#141B27",
+        "STATUS_FG": "#8896AA",
         "INFO_FG": "#60A5FA",
         "OK_FG": "#34D399",
-        "WARN_FG": "#FBBF24",
+        "WARN_FG": "#E8C476",
         "ERR_FG": "#F87171",
         "FSR_FG": "#FB923C",
         "DWM_DARK": 1,
-        "DWM_CAPTION": 0x0017110D,
+        "DWM_CAPTION": 0x00140E0B,
         "TAGS": {
-            "pendiente": ("#141B24", "#CBD5E1"),
-            "proximo": ("#112238", "#60A5FA"),
-            "en_curso": ("#33250F", "#FBBF24"),
-            "casteado": ("#0F2D24", "#34D399"),
-            "fsr": ("#331C11", "#FB923C"),
-            "alerta": ("#36151D", "#FDA4AF"),
-            "error": ("#351519", "#F87171"),
-            "expirado": ("#301D10", "#FB923C"),
+            "pendiente": ("#121620", "#CBD5E1"),
+            "proximo": ("#102036", "#60A5FA"),
+            "en_curso": ("#2E2311", "#E8C476"),
+            "casteado": ("#0D2920", "#34D399"),
+            "fsr": ("#301B10", "#FB923C"),
+            "alerta": ("#33141B", "#FDA4AF"),
+            "error": ("#321418", "#F87171"),
+            "expirado": ("#2E1C0F", "#FB923C"),
         },
-        "METRIC_WARN_BG": "#33161C",
+        "TABLE_ROW_STYLES": {
+            # (row_bg, row_fg, divider_col, pill_bg, pill_bd, pill_fg)
+            "casteado":  ("#122D28", "#5CE1A8", "#1C4039", "#194238", "#2D6E5C", "#6EE7B7"),
+            "en_curso":  ("#362A16", "#E5BE73", "#4F3D1E", "#4A391C", "#8C6B2C", "#F6D58E"),
+            "error":     ("#381E24", "#F29B9B", "#542B34", "#4F262E", "#8A3B48", "#FCA5A5"),
+            "alerta":    ("#381E24", "#FDA4AF", "#542B34", "#4F262E", "#8A3B48", "#FDA4AF"),
+            "fsr":       ("#362014", "#FB923C", "#52301D", "#4D2B17", "#9A4E22", "#FDBA74"),
+            "proximo":   ("#102138", "#60A5FA", "#1B3554", "#163052", "#2D5A8E", "#93C5FD"),
+            "expirado":  ("#301D10", "#FB923C", "#4A2C18", "#472915", "#8A4D22", "#FDBA74"),
+            "pendiente": ("#121620", "#CBD5E1", "#1E2636", "#1C2333", "#2F3B52", "#94A3B8"),
+        },
+        "METRIC_WARN_BG": "#30151B",
         "METRIC_WARN_FG": "#FDA4AF",
         "KPI_ACCENTS": {
-            "rounds": "#60A5FA", "channels": "#34D399", "maps": "#2DD4BF", "speed": "#38BDF8",
-            "fsr": "#FB923C", "ocr": "#A78BFA", "incidents": "#FBBF24", "session": "#E879F9",
+            "rounds": "#E8C476", "channels": "#34D399", "maps": "#2DD4BF", "speed": "#38BDF8",
+            "fsr": "#FB923C", "ocr": "#A78BFA", "incidents": "#E8C476", "session": "#38BDF8",
         },
     },
     "light": {
-        "BG": "#F1F5F9",
+        "BG": "#F5F6FA",
         "CARD": "#FFFFFF",
-        "CARD_ALT": "#F8FAFC",
-        "TAB_BG": "#E2E8F0",
+        "CARD_ALT": "#F8F9FC",
+        "TAB_BG": "#EAECEF",
         "TAB_ACTIVE_BG": "#FFFFFF",
-        "BORDER": "#CBD5E1",
-        "BORDER_HI": "#94A3B8",
-        "DIVIDER": "#E2E8F0",
+        "BORDER": "#DFE4EE",
+        "BORDER_HI": "#C4CDD9",
+        "DIVIDER": "#ECEFF5",
         "INPUT_BG": "#FFFFFF",
-        "INPUT_BD": "#CBD5E1",
+        "INPUT_BD": "#D5DCE8",
         "TEXT": "#0F172A",
         "SEC": "#475569",
         "MUTED": "#64748B",
-        "BRAND": "#D97706",
-        "ACCENT": "#D97706",
+        "BRAND": "#9A6B16",
+        "ACCENT": "#B88322",
         "SELECT_BG": "#DBEAFE",
         "SELECT_FG": "#0F172A",
-        "HEADING_BG": "#F1F5F9",
-        "HEADING_HOVER": "#E2E8F0",
-        "CHART_BG": "#F8FAFC",
-        "TRACK_BG": "#E2E8F0",
+        "HEADING_BG": "#F3F5F9",
+        "HEADING_HOVER": "#E6EBF3",
+        "CHART_BG": "#F8F9FC",
+        "TRACK_BG": "#E4E8F0",
         "AXIS_COL": "#CBD5E1",
         "SCROLL_BG": "#CBD5E1",
         "SCROLL_HOVER": "#94A3B8",
-        "BTN_BG": "#F1F5F9",
+        "BTN_BG": "#F3F5F9",
         "BTN_FG": "#1E293B",
-        "BTN_HOVER": "#E2E8F0",
-        "BTN_BD": "#CBD5E1",
+        "BTN_HOVER": "#E5E9F1",
+        "BTN_BD": "#D5DCE8",
         "BLUE_BG": "#2563EB",
         "BLUE_FG": "#FFFFFF",
         "BLUE_HOVER": "#1D4ED8",
@@ -410,9 +425,9 @@ UI_THEMES = {
         "EMERALD_BG": "#DCFCE7",
         "EMERALD_FG": "#15803D",
         "EMERALD_BD": "#86EFAC",
-        "AMBER_BG": "#FEF3C7",
-        "AMBER_FG": "#B45309",
-        "AMBER_BD": "#FCD34D",
+        "AMBER_BG": "#FBF3E0",
+        "AMBER_FG": "#9A6B16",
+        "AMBER_BD": "#E5CE95",
         "BLUE_PILL_BG": "#DBEAFE",
         "BLUE_PILL_FG": "#1D4ED8",
         "BLUE_PILL_BD": "#93C5FD",
@@ -428,26 +443,26 @@ UI_THEMES = {
         "INDIGO_BTN_FG": "#3730A3",
         "INDIGO_BTN_HOVER": "#C7D2FE",
         "INDIGO_BTN_BD": "#A5B4FC",
-        "CTA_IDLE_BG": "#10B981",
+        "CTA_IDLE_BG": "#159962",
         "CTA_IDLE_FG": "#FFFFFF",
-        "CTA_IDLE_HOVER": "#059669",
-        "CTA_IDLE_BD": "#059669",
+        "CTA_IDLE_HOVER": "#108050",
+        "CTA_IDLE_BD": "#108050",
         "CTA_RUN_BG": "#DC2626",
         "CTA_RUN_FG": "#FFFFFF",
         "CTA_RUN_HOVER": "#B91C1C",
         "CTA_RUN_BD": "#B91C1C",
-        "IDLE_PILL_BG": "#E2E8F0",
+        "IDLE_PILL_BG": "#EAECEF",
         "IDLE_PILL_FG": "#475569",
-        "IDLE_PILL_BD": "#CBD5E1",
+        "IDLE_PILL_BD": "#D5DCE8",
         "CHECK_SELECT": "#FFFFFF",
         "STATUS_FG": "#475569",
         "INFO_FG": "#1D4ED8",
         "OK_FG": "#15803D",
-        "WARN_FG": "#B45309",
+        "WARN_FG": "#9A6B16",
         "ERR_FG": "#DC2626",
         "FSR_FG": "#C2410C",
         "DWM_DARK": 0,
-        "DWM_CAPTION": 0x00F9F5F1,
+        "DWM_CAPTION": 0x00FAF6F5,
         "TAGS": {
             "pendiente": ("#FFFFFF", "#1E293B"),
             "proximo": ("#EFF6FF", "#1D4ED8"),
@@ -457,6 +472,17 @@ UI_THEMES = {
             "alerta": ("#FFE4E6", "#9F1239"),
             "error": ("#FEE2E2", "#991B1B"),
             "expirado": ("#FFEDD5", "#C2410C"),
+        },
+        "TABLE_ROW_STYLES": {
+            # (row_bg, row_fg, divider_col, pill_bg, pill_bd, pill_fg)
+            "casteado":  ("#ECFDF5", "#047857", "#D1FAE5", "#D1FAE5", "#6EE7B7", "#065F46"),
+            "en_curso":  ("#FFFBEB", "#B45309", "#FDE68A", "#FEF3C7", "#FCD34D", "#92400E"),
+            "error":     ("#FEF2F2", "#B91C1C", "#FECACA", "#FEE2E2", "#FCA5A5", "#991B1B"),
+            "alerta":    ("#FFF1F2", "#BE123C", "#FECDD3", "#FFE4E6", "#FDA4AF", "#9F1239"),
+            "fsr":       ("#FFF7ED", "#C2410C", "#FED7AA", "#FFEDD5", "#FDBA74", "#9A3412"),
+            "proximo":   ("#EFF6FF", "#1D4ED8", "#DBEAFE", "#DBEAFE", "#93C5FD", "#1E40AF"),
+            "expirado":  ("#FFF7ED", "#C2410C", "#FED7AA", "#FFEDD5", "#FDBA74", "#9A3412"),
+            "pendiente": ("#FFFFFF", "#1E293B", "#E8EDF5", "#F1F5F9", "#CBD5E1", "#475569"),
         },
         "METRIC_WARN_BG": "#FEE2E2",
         "METRIC_WARN_FG": "#991B1B",
@@ -2463,10 +2489,373 @@ class LiveMapEntry:
         self.timer_end = None
 
 
+class LiveMapTableCanvas(tk.Frame):
+    """Tabla moderna con filas tintadas, divisores 1px y pills redondeados para Estado (Dark y Light)."""
+
+    ROW_H = 34
+    HDR_H = 30
+
+    def __init__(self, parent, theme=None):
+        T = theme or UI_THEMES["dark"]
+        super().__init__(parent, bg=T["CARD"], bd=0, highlightthickness=0)
+        self._theme = T
+        self._items = []          # ordered list of dicts
+        self._items_by_iid = {}   # iid -> dict
+        self._timer_text_ids = {} # iid -> canvas text id (fast 1s updates)
+        self._selected_iid = None
+        self._hover_iid = None
+        self._img_refs = {}       # keep PhotoImage alive per iid
+        self._row_redraw_pending = False
+        self._last_width = 0
+
+        self._hdr_canvas = tk.Canvas(
+            self, height=self.HDR_H, bg=T["HEADING_BG"],
+            highlightthickness=0, bd=0,
+        )
+        self._hdr_canvas.pack(fill="x", side="top")
+
+        body_wrap = tk.Frame(self, bg=T["CARD"], bd=0, highlightthickness=0)
+        body_wrap.pack(fill="both", expand=True)
+
+        self._body_canvas = tk.Canvas(
+            body_wrap, bg=T["CARD"], highlightthickness=0, bd=0,
+        )
+        self._sb = ttk.Scrollbar(
+            body_wrap, orient="vertical", command=self._body_canvas.yview,
+            style="Live.Vertical.TScrollbar",
+        )
+        self._body_canvas.configure(yscrollcommand=self._sb.set)
+        self._body_canvas.pack(side="left", fill="both", expand=True)
+        self._sb.pack(side="right", fill="y")
+
+        try:
+            import tkinter.font as tkfont
+            self._font_hdr = tkfont.Font(family="Segoe UI", size=8, weight="bold")
+            self._font_row = tkfont.Font(family="Segoe UI", size=9)
+            self._font_pill = tkfont.Font(family="Segoe UI", size=8, weight="bold")
+        except Exception:
+            self._font_hdr = ("Segoe UI", 8, "bold")
+            self._font_row = ("Segoe UI", 9)
+            self._font_pill = ("Segoe UI", 8, "bold")
+
+        self._hdr_canvas.bind("<Configure>", lambda _e: self._draw_header())
+        self._body_canvas.bind("<Configure>", self._on_body_configure)
+        self._body_canvas.bind("<Button-1>", self._on_click)
+        self._body_canvas.bind("<Motion>", self._on_motion)
+        self._body_canvas.bind("<Leave>", self._on_leave)
+        self._body_canvas.bind("<MouseWheel>", self._on_mousewheel)
+
+    def _col_layout(self, width):
+        w = max(460, int(width or 610))
+        c_num = 36
+        c_timer = 86
+        c_status = 180
+        c_ch = 112
+        c_map = max(120, w - (c_num + c_ch + c_status + c_timer))
+        x_num = 0
+        x_map = x_num + c_num
+        x_ch = x_map + c_map
+        x_status = x_ch + c_ch
+        x_timer = x_status + c_status
+        return {
+            "w": w,
+            "num": (x_num, c_num),
+            "map": (x_map, c_map),
+            "ch": (x_ch, c_ch),
+            "status": (x_status, c_status),
+            "timer": (x_timer, c_timer),
+        }
+
+    def _draw_header(self):
+        T = self._theme
+        c = self._hdr_canvas
+        c.delete("all")
+        w = max(460, int(c.winfo_width() or self._last_width or 610))
+        lay = self._col_layout(w)
+        cy = self.HDR_H // 2
+        c.create_rectangle(0, 0, w, self.HDR_H, fill=T["HEADING_BG"], outline="")
+        c.create_text(lay["num"][0] + lay["num"][1] / 2.0, cy, text="#", fill=T["SEC"], font=self._font_hdr)
+        c.create_text(lay["map"][0] + 10, cy, text="Mapa", fill=T["SEC"], anchor="w", font=self._font_hdr)
+        c.create_text(lay["ch"][0] + lay["ch"][1] / 2.0, cy, text="Canales", fill=T["SEC"], font=self._font_hdr)
+        c.create_text(lay["status"][0] + lay["status"][1] / 2.0, cy, text="Estado", fill=T["SEC"], font=self._font_hdr)
+        c.create_text(lay["timer"][0] + lay["timer"][1] / 2.0, cy, text="Totem (10m)", fill=T["SEC"], font=self._font_hdr)
+        c.create_line(0, self.HDR_H - 1, w, self.HDR_H - 1, fill=T["BORDER"], width=1)
+
+    @staticmethod
+    def _draw_capsule(cvs, cx, cy, pw, ph, fill, outline):
+        r = int(round(ph / 2.0))
+        ph_i = r * 2
+        x0 = int(round(cx - pw / 2.0))
+        x1 = int(round(cx + pw / 2.0))
+        y0 = int(round(cy - r))
+        y1 = y0 + ph_i
+        cvs.create_oval(x0, y0, x0 + ph_i, y1, fill=fill, outline=fill, width=1)
+        cvs.create_oval(x1 - ph_i, y0, x1, y1, fill=fill, outline=fill, width=1)
+        cvs.create_rectangle(x0 + r, y0, x1 - r, y1, fill=fill, outline=fill, width=0)
+        cvs.create_arc(x0, y0, x0 + ph_i, y1, start=90, extent=180, style="arc", outline=outline, width=1)
+        cvs.create_arc(x1 - ph_i, y0, x1, y1, start=270, extent=180, style="arc", outline=outline, width=1)
+        cvs.create_line(x0 + r, y0, x1 - r, y0, fill=outline, width=1)
+        cvs.create_line(x0 + r, y1, x1 - r, y1, fill=outline, width=1)
+
+    def _measure_text(self, font_obj, text):
+        try:
+            if hasattr(font_obj, "measure"):
+                return int(font_obj.measure(str(text or "")))
+        except Exception:
+            pass
+        return int(len(str(text or "")) * 6.5)
+
+    def _truncate_text(self, font_obj, text, max_px):
+        s = str(text or "")
+        if max_px <= 18 or self._measure_text(font_obj, s) <= max_px:
+            return s
+        while len(s) > 1 and self._measure_text(font_obj, s + "…") > max_px:
+            s = s[:-1]
+        return s.rstrip() + "…"
+
+    def _style_for_tag(self, tag):
+        styles = self._theme.get("TABLE_ROW_STYLES") or {}
+        if tag in styles:
+            return styles[tag]
+        return styles.get("pendiente", ("#121620", "#CBD5E1", "#1E2636", "#1C2333", "#2F3B52", "#94A3B8"))
+
+    def _schedule_redraw(self):
+        if self._row_redraw_pending:
+            return
+        self._row_redraw_pending = True
+        try:
+            self.after_idle(self._redraw_rows)
+        except Exception:
+            self._row_redraw_pending = False
+
+    def _redraw_rows(self):
+        self._row_redraw_pending = False
+        T = self._theme
+        c = self._body_canvas
+        try:
+            if not c.winfo_exists():
+                return
+            c.delete("all")
+            self._timer_text_ids.clear()
+            w = max(460, int(c.winfo_width() or self._last_width or 610))
+            lay = self._col_layout(w)
+            n = len(self._items)
+            total_h = max(int(c.winfo_height() or 0), n * self.ROW_H)
+            c.create_rectangle(0, 0, w, total_h, fill=T["CARD"], outline="")
+
+            for idx, item in enumerate(self._items):
+                iid = item["iid"]
+                y0 = idx * self.ROW_H
+                y1 = y0 + self.ROW_H
+                cy = y0 + self.ROW_H / 2.0
+                vals = item["values"]
+                tag = item["tags"][0] if item["tags"] else "pendiente"
+                row_bg, row_fg, div_col, pill_bg, pill_bd, pill_fg = self._style_for_tag(tag)
+                is_sel = (iid == self._selected_iid)
+                is_hov = (iid == self._hover_iid and not is_sel)
+
+                fill_bg = row_bg
+                if is_hov:
+                    try:
+                        fill_bg = MapleCastLiveBoardApp._lerp_hex(row_bg, "#FFFFFF" if T.get("DWM_DARK") else "#0F172A", 0.05)
+                    except Exception:
+                        fill_bg = row_bg
+                c.create_rectangle(0, y0, w, y1, fill=fill_bg, outline="")
+                if is_sel:
+                    c.create_rectangle(0, y0, 3, y1, fill=T["ACCENT"], outline="")
+                c.create_line(0, y1 - 1, w, y1 - 1, fill=div_col, width=1)
+
+                num_s = str(vals[0]) if len(vals) > 0 else str(idx + 1)
+                map_s = str(vals[1]) if len(vals) > 1 else ""
+                ch_s = str(vals[2]) if len(vals) > 2 else ""
+                st_s = str(vals[3]) if len(vals) > 3 else ""
+                tm_s = str(vals[4]) if len(vals) > 4 else "--:--"
+
+                # #
+                c.create_text(lay["num"][0] + lay["num"][1] / 2.0, cy, text=num_s, fill=row_fg, font=self._font_row)
+
+                # Mapa (with optional FSR/skull icon)
+                mx = lay["map"][0] + 10
+                max_map_px = lay["map"][1] - 18
+                img = item.get("image")
+                if img is not None:
+                    self._img_refs[iid] = img
+                    c.create_image(mx + 9, cy, image=img, anchor="center")
+                    mx += 24
+                    max_map_px -= 24
+                map_disp = self._truncate_text(self._font_row, map_s, max_map_px)
+                c.create_text(mx, cy, text=map_disp, fill=row_fg, anchor="w", font=self._font_row)
+
+                # Canales
+                ch_disp = self._truncate_text(self._font_row, ch_s, lay["ch"][1] - 10)
+                c.create_text(lay["ch"][0] + lay["ch"][1] / 2.0, cy, text=ch_disp, fill=row_fg, font=self._font_row)
+
+                # Estado (rounded capsule pill)
+                if st_s:
+                    st_disp = self._truncate_text(self._font_pill, st_s, lay["status"][1] - 26)
+                    tw = self._measure_text(self._font_pill, st_disp)
+                    pw = max(78, min(lay["status"][1] - 12, tw + 22))
+                    ph = 22
+                    pcx = lay["status"][0] + lay["status"][1] / 2.0
+                    self._draw_capsule(c, pcx, cy, pw, ph, pill_bg, pill_bd)
+                    c.create_text(pcx, cy, text=st_disp, fill=pill_fg, font=self._font_pill)
+
+                # Totem timer (keep text ID for flicker-free 1s live updates)
+                tid = c.create_text(lay["timer"][0] + lay["timer"][1] / 2.0, cy, text=tm_s, fill=row_fg, font=self._font_row)
+                self._timer_text_ids[iid] = tid
+
+            c.configure(scrollregion=(0, 0, w, max(1, n * self.ROW_H)))
+        except (RuntimeError, tk.TclError):
+            pass
+
+    def _on_body_configure(self, event):
+        if abs(int(event.width) - self._last_width) >= 2:
+            self._last_width = int(event.width)
+            self._draw_header()
+            self._schedule_redraw()
+
+    def _row_iid_at_y(self, y_canvas):
+        idx = int(y_canvas // self.ROW_H)
+        if 0 <= idx < len(self._items):
+            return self._items[idx]["iid"]
+        return None
+
+    def _on_click(self, event):
+        yc = self._body_canvas.canvasy(event.y)
+        iid = self._row_iid_at_y(yc)
+        if iid != self._selected_iid:
+            self._selected_iid = iid
+            self._schedule_redraw()
+
+    def _on_motion(self, event):
+        yc = self._body_canvas.canvasy(event.y)
+        iid = self._row_iid_at_y(yc)
+        if iid != self._hover_iid:
+            self._hover_iid = iid
+            self._schedule_redraw()
+
+    def _on_leave(self, _event):
+        if self._hover_iid is not None:
+            self._hover_iid = None
+            self._schedule_redraw()
+
+    def _on_mousewheel(self, event):
+        try:
+            self._body_canvas.yview_scroll(int(-1 * (event.delta / 120)), "units")
+        except Exception:
+            pass
+
+    # ── Treeview-compatible API ────────────────────────────────────────
+    def get_children(self):
+        return tuple(it["iid"] for it in self._items)
+
+    def delete(self, *iids):
+        if not iids:
+            return
+        rm = set(str(x) for x in iids)
+        self._items = [it for it in self._items if it["iid"] not in rm]
+        for x in rm:
+            self._items_by_iid.pop(x, None)
+            self._img_refs.pop(x, None)
+            self._timer_text_ids.pop(x, None)
+        if self._selected_iid in rm:
+            self._selected_iid = None
+        if self._hover_iid in rm:
+            self._hover_iid = None
+        self._schedule_redraw()
+
+    def insert(self, _parent, index, iid=None, text="", image=None, values=(), tags=()):
+        rid = str(iid) if iid is not None else str(len(self._items))
+        item = {
+            "iid": rid,
+            "text": str(text or ""),
+            "image": image,
+            "values": list(values or ()),
+            "tags": tuple(tags or ()),
+        }
+        if rid in self._items_by_iid:
+            self.delete(rid)
+        if index == "end" or not isinstance(index, int):
+            self._items.append(item)
+        else:
+            self._items.insert(max(0, index), item)
+        self._items_by_iid[rid] = item
+        self._schedule_redraw()
+        return rid
+
+    def set(self, iid, column, value):
+        item = self._items_by_iid.get(str(iid))
+        if item is None:
+            return
+        col_map = {"step": 0, "map": 1, "channels": 2, "status": 3, "timer": 4}
+        ci = col_map.get(column)
+        if ci is None:
+            return
+        while len(item["values"]) <= ci:
+            item["values"].append("")
+        new_val = str(value)
+        if item["values"][ci] == new_val:
+            return
+        item["values"][ci] = new_val
+        if column == "timer" and str(iid) in self._timer_text_ids:
+            try:
+                self._body_canvas.itemconfigure(self._timer_text_ids[str(iid)], text=new_val)
+                return
+            except Exception:
+                pass
+        self._schedule_redraw()
+
+    def item(self, iid, tags=None):
+        it = self._items_by_iid.get(str(iid))
+        if it is None:
+            return {}
+        if tags is not None:
+            new_tags = tuple(tags)
+            if it["tags"] != new_tags:
+                it["tags"] = new_tags
+                self._schedule_redraw()
+        return dict(it)
+
+    def see(self, iid):
+        it = self._items_by_iid.get(str(iid))
+        if it is None:
+            return
+        try:
+            idx = self._items.index(it)
+            total_h = max(1, len(self._items) * self.ROW_H)
+            view_h = max(1, int(self._body_canvas.winfo_height() or self.ROW_H * 6))
+            if total_h <= view_h:
+                return
+            y0 = idx * self.ROW_H
+            y1 = y0 + self.ROW_H
+            top_f, bot_f = self._body_canvas.yview()
+            top_y = top_f * total_h
+            bot_y = bot_f * total_h
+            if y0 < top_y:
+                self._body_canvas.yview_moveto(max(0.0, y0 / float(total_h)))
+            elif y1 > bot_y:
+                self._body_canvas.yview_moveto(max(0.0, (y1 - view_h) / float(total_h)))
+        except Exception:
+            pass
+
+    def selection(self):
+        if self._selected_iid is not None and self._selected_iid in self._items_by_iid:
+            return (self._selected_iid,)
+        return ()
+
+    def yview(self, *args):
+        return self._body_canvas.yview(*args)
+
+    def configure(self, cnf=None, **kw):
+        if "yscrollcommand" in kw:
+            self._body_canvas.configure(yscrollcommand=kw.pop("yscrollcommand"))
+        return super().configure(cnf, **kw)
+
+
 class MapleCastLiveBoardApp:
     def __init__(self, root):
         self.root = root
-        self.root.title("MapleCast Live Board")
+        self.root.title("Soni3Laws")
         try:
             sw = int(self.root.winfo_screenwidth())
             sh = int(self.root.winfo_screenheight())
@@ -2526,8 +2915,17 @@ class MapleCastLiveBoardApp:
         self._last_town_fsr_pending_keys = set()
         self._town_fsr_fail_until = {}
         self._bridge_cmd_lock = threading.Lock()
+        self._bridge_cmd_event = threading.Event()
+        self._bridge_closing = False
         self._bridge_commands = []
         self._bridge_cmd_seq = 0
+        self._fsr_cv_state = "UNKNOWN"
+        self._fsr_cv_checked_at = 0.0
+        self._fsr_cv_info = None
+        self._fsr_probe_inflight = False
+        self._fsr_probe_last_ts = 0.0
+        self._passive_skill_done_session = False
+        self._last_maple_pid = None
         self._priority_watch_keys = set()
         self._priority_watch_channels = {}      # {(map_key, ch_int): remaining_rounds}; ch_int=0 = fallback mapa completo
         self._active_red_watch_targets = set()  # {(map_key, ch_int)} actualmente en rojo en la web (evita reset cada 15s)
@@ -2547,6 +2945,7 @@ class MapleCastLiveBoardApp:
         self._guardian_popup_streak = 0
         self._stop_reason = None
         self._stop_status_msg = ""
+        self._stop_after_round = False
         self._suppress_hotkey_until = 0.0
         self._discord_err_cooldowns = {}
         self._last_teleport_error = ""
@@ -2561,8 +2960,12 @@ class MapleCastLiveBoardApp:
             self._discord_bot = DiscordRemoteBot(callbacks={
                 "status": self._discord_cmd_status,
                 "metrics": self._discord_cmd_metrics,
+                "metrics_rich": self._discord_cmd_metrics_rich,
+                "errors": self._discord_cmd_errors,
+                "learning": self._discord_cmd_learning,
                 "screenshot": self._capture_discord_screenshot_bytes,
                 "pause": self._discord_cmd_pause,
+                "stop_after_round": self._discord_cmd_stop_after_round,
                 "resume": self._discord_cmd_resume,
                 "voice_audio": self._discord_cmd_voice_audio,
             })
@@ -2602,6 +3005,12 @@ class MapleCastLiveBoardApp:
         self.auto_town_buff_f6_var = tk.BooleanVar(value=True)
         self._auto_town_buff_f6_cache = True
         self.auto_town_buff_f6_var.trace_add("write", lambda *_: setattr(self, "_auto_town_buff_f6_cache", bool(self.auto_town_buff_f6_var.get())))
+        self.passive_skill_key_var = tk.StringVar(value="5")
+        self._passive_skill_key_cache = "5"
+        self.passive_skill_key_var.trace_add("write", lambda *_: setattr(self, "_passive_skill_key_cache", _normalize_keybind(self.passive_skill_key_var.get(), "5")))
+        self.auto_passive_skill_var = tk.BooleanVar(value=True)
+        self._auto_passive_skill_cache = True
+        self.auto_passive_skill_var.trace_add("write", lambda *_: setattr(self, "_auto_passive_skill_cache", bool(self.auto_passive_skill_var.get())))
         self.scroll_top_var = tk.BooleanVar(value=True)
         self._scroll_top_cache = True
         self.scroll_top_var.trace_add("write", lambda *_: setattr(self, "_scroll_top_cache", bool(self.scroll_top_var.get())))
@@ -2831,11 +3240,14 @@ class MapleCastLiveBoardApp:
             ("familiar_key", self.familiar_key_var, "f7"),
             ("familiar_summon_key", self.familiar_summon_key_var, "f8"),
             ("town_buff_f6_key", self.town_buff_f6_key_var, "f6"),
+            ("passive_skill_key", self.passive_skill_key_var, "5"),
         ):
             if k_name in data and str(data[k_name]).strip():
                 var_obj.set(_normalize_keybind(data[k_name], dflt))
         if "auto_town_buff_f6" in data:
             self.auto_town_buff_f6_var.set(bool(data["auto_town_buff_f6"]))
+        if "auto_passive_skill" in data:
+            self.auto_passive_skill_var.set(bool(data["auto_passive_skill"]))
         if "worker_filter" in data and str(data["worker_filter"]).strip():
             self.worker_filter_var.set(str(data["worker_filter"]))
         if "scroll_top" in data:
@@ -2896,6 +3308,11 @@ class MapleCastLiveBoardApp:
 
     def _on_close(self):
         self.stop_requested = True
+        self._bridge_closing = True
+        try:
+            self._bridge_cmd_event.set()
+        except Exception:
+            pass
         self._unlock_mouse()
         self._close_radar_window()
         try:
@@ -2931,6 +3348,8 @@ class MapleCastLiveBoardApp:
         self.cfg["familiar_summon_key"] = _normalize_keybind(self.familiar_summon_key_var.get(), "f8")
         self.cfg["town_buff_f6_key"] = _normalize_keybind(self.town_buff_f6_key_var.get(), "f6")
         self.cfg["auto_town_buff_f6"] = bool(self.auto_town_buff_f6_var.get())
+        self.cfg["passive_skill_key"] = _normalize_keybind(self.passive_skill_key_var.get(), "5")
+        self.cfg["auto_passive_skill"] = bool(self.auto_passive_skill_var.get())
         self.cfg["worker_filter"] = self.worker_filter_var.get().strip() or "Auto"
         self.cfg["scroll_top"] = bool(self.scroll_top_var.get())
         self.cfg["interval_minutes"] = self.interval_minutes_var.get().strip() or "8:30"
@@ -3113,7 +3532,7 @@ class MapleCastLiveBoardApp:
         try:
             if hasattr(ctypes, "windll"):
                 try:
-                    ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("MaxiVStudio.MapleCastLiveBoard")
+                    ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("MaxiVStudio.Soni3Laws")
                 except Exception:
                     pass
             if os.path.exists(APP_LOGO_ICO):
@@ -3124,8 +3543,9 @@ class MapleCastLiveBoardApp:
                         self.root.iconbitmap(APP_LOGO_ICO)
                     except Exception:
                         pass
-            if ImageTk is not None and os.path.exists(APP_LOGO_PNG):
-                icon_im = Image.open(APP_LOGO_PNG).convert("RGBA").resize((64, 64), Image.Resampling.LANCZOS)
+            icon_png_src = APP_ICON_PNG if os.path.exists(APP_ICON_PNG) else APP_LOGO_PNG
+            if ImageTk is not None and os.path.exists(icon_png_src):
+                icon_im = Image.open(icon_png_src).convert("RGBA").resize((64, 64), Image.Resampling.LANCZOS)
                 self._app_icon_photo = ImageTk.PhotoImage(icon_im)
                 self.root.iconphoto(True, self._app_icon_photo)
         except Exception:
@@ -3204,7 +3624,7 @@ class MapleCastLiveBoardApp:
                     w.config(text=txt)
                 except Exception:
                     pass
-        lbl_mode = "Claro" if new_theme == "light" else "Oscuro (Ember Slate)"
+        lbl_mode = "Claro" if new_theme == "light" else "Oscuro"
         self.set_status(f"Tema cambiado a {lbl_mode}.", T["ACCENT"])
 
     def _apply_dark_titlebar(self):
@@ -3221,12 +3641,63 @@ class MapleCastLiveBoardApp:
         except Exception:
             pass
 
+    @staticmethod
+    def _lerp_hex(c1, c2, t):
+        try:
+            t = max(0.0, min(1.0, float(t)))
+            s1 = str(c1).lstrip("#")
+            s2 = str(c2).lstrip("#")
+            if len(s1) != 6 or len(s2) != 6:
+                return c2
+            r1, g1, b1 = int(s1[0:2], 16), int(s1[2:4], 16), int(s1[4:6], 16)
+            r2, g2, b2 = int(s2[0:2], 16), int(s2[2:4], 16), int(s2[4:6], 16)
+            r = int(round(r1 + (r2 - r1) * t))
+            g = int(round(g1 + (g2 - g1) * t))
+            b = int(round(b1 + (b2 - b1) * t))
+            return f"#{r:02x}{g:02x}{b:02x}"
+        except Exception:
+            return c2
+
+    def _animate_bg(self, widget, target_hex, steps=5, interval_ms=16):
+        """Transición suave de color de fondo para hover/estado (0% CPU en reposo)."""
+        if widget is None:
+            return
+        try:
+            prev_job = getattr(widget, "_anim_bg_job", None)
+            if prev_job is not None:
+                try:
+                    widget.after_cancel(prev_job)
+                except Exception:
+                    pass
+                widget._anim_bg_job = None
+            start_hex = str(widget.cget("bg") or target_hex)
+            if not start_hex.startswith("#") or len(start_hex) != 7 or start_hex.lower() == str(target_hex).lower():
+                widget.config(bg=target_hex)
+                return
+
+            def _step(i):
+                try:
+                    if not widget.winfo_exists():
+                        return
+                    t = 1.0 - ((1.0 - (i / float(steps))) ** 2)
+                    widget.config(bg=self._lerp_hex(start_hex, target_hex, t))
+                    if i < steps:
+                        widget._anim_bg_job = widget.after(interval_ms, lambda: _step(i + 1))
+                    else:
+                        widget._anim_bg_job = None
+                except (RuntimeError, tk.TclError):
+                    pass
+
+            _step(1)
+        except (RuntimeError, tk.TclError):
+            pass
+
     def _make_btn(
         self, parent, text, command,
-        bg="#1A1E25", fg="#E2E8F0", hover_bg="#252B36", border="#2A313D",
+        bg="#19202D", fg="#E2E8F0", hover_bg="#232D3F", border="#2B364A",
         font=("Segoe UI", 8, "bold"), padx=10, pady=4,
     ):
-        """Botón plano minimalista con borde hairline 1px y transición hover."""
+        """Botón plano moderno con borde hairline 1px y transición hover suave."""
         wrap = tk.Frame(parent, bg=border, bd=0, highlightthickness=0)
         btn = tk.Button(
             wrap, text=text, command=command,
@@ -3239,14 +3710,116 @@ class MapleCastLiveBoardApp:
 
         def _on_enter(_e):
             if btn.cget("state") != "disabled":
-                btn.config(bg=hover_bg)
+                self._animate_bg(btn, hover_bg)
 
         def _on_leave(_e):
-            btn.config(bg=bg)
+            self._animate_bg(btn, bg)
 
         btn.bind("<Enter>", _on_enter)
         btn.bind("<Leave>", _on_leave)
         return wrap, btn
+
+    def _bind_tooltip(self, widget, text):
+        """Tooltip flotante discreto adaptado al tema activo (sin ensuciar la interfaz)."""
+        if widget is None or not text:
+            return
+        state = {"job": None, "win": None}
+
+        def _hide(_e=None):
+            if state["job"] is not None:
+                try:
+                    widget.after_cancel(state["job"])
+                except Exception:
+                    pass
+                state["job"] = None
+            if state["win"] is not None:
+                try:
+                    state["win"].destroy()
+                except Exception:
+                    pass
+                state["win"] = None
+
+        def _show():
+            state["job"] = None
+            try:
+                if not widget.winfo_exists() or state["win"] is not None:
+                    return
+                T = getattr(self, "_ui_colors", UI_THEMES["dark"])
+                tw = tk.Toplevel(widget)
+                tw.wm_overrideredirect(True)
+                try:
+                    tw.attributes("-topmost", True)
+                except Exception:
+                    pass
+                x = widget.winfo_rootx() + 4
+                y = widget.winfo_rooty() + widget.winfo_height() + 5
+                tw.wm_geometry(f"+{x}+{y}")
+                lbl = tk.Label(
+                    tw, text=text,
+                    font=("Segoe UI", 7),
+                    bg=T["CARD_ALT"], fg=T["TEXT"],
+                    highlightbackground=T["BORDER_HI"], highlightthickness=1,
+                    padx=8, pady=4,
+                )
+                lbl.pack()
+                state["win"] = tw
+            except (RuntimeError, tk.TclError):
+                pass
+
+        def _on_enter(_e=None):
+            _hide()
+            try:
+                state["job"] = widget.after(380, _show)
+            except Exception:
+                pass
+
+        widget.bind("<Enter>", _on_enter, add="+")
+        widget.bind("<Leave>", _hide, add="+")
+        widget.bind("<ButtonPress>", _hide, add="+")
+
+    def _refresh_stop_after_round_btn(self):
+        btn = getattr(self, "btn_stop_round", None)
+        wrap = getattr(self, "_btn_stop_round_wrap", None)
+        if btn is None:
+            return
+        T = getattr(self, "_ui_colors", UI_THEMES["dark"])
+        armed = bool(getattr(self, "_stop_after_round", False))
+        try:
+            if armed:
+                btn.config(text="⏳ Fin de ronda", bg=T["AMBER_BG"], fg=T["AMBER_FG"], activebackground=T["BTN_HOVER"])
+                if wrap is not None:
+                    wrap.config(bg=T["AMBER_BD"])
+            else:
+                btn.config(text="Fin de ronda", bg=T["BTN_BG"], fg=T["BTN_FG"], activebackground=T["BTN_HOVER"])
+                if wrap is not None:
+                    wrap.config(bg=T["BTN_BD"])
+        except Exception:
+            pass
+
+    def toggle_stop_after_round(self):
+        if not self.is_running:
+            self.set_status("ℹ️ Inicia una ronda primero para programar parada al finalizar.", "#60A5FA")
+            return
+        self._stop_after_round = not bool(getattr(self, "_stop_after_round", False))
+        self._refresh_stop_after_round_btn()
+        if self._stop_after_round:
+            msg = "⏳ Parada limpia programada: terminará la ronda, volverá a ciudad y se detendrá."
+            self.log_event(msg)
+            self.set_status(msg, "#E8C476")
+        else:
+            msg = "🔄 Parada al final de ronda cancelada — continuará repitiendo."
+            self.log_event(msg)
+            self.set_status(msg, "#34D399")
+
+    def _save_all_settings_ui(self):
+        self.save_config()
+        self._sync_discord_bot_state()
+        if hasattr(self, "_update_ai_status_label"):
+            self._update_ai_status_label()
+        if hasattr(self, "_update_voice_status_label"):
+            self._update_voice_status_label()
+        T = getattr(self, "_ui_colors", UI_THEMES["dark"])
+        self.set_status("✅ Todos los ajustes guardados.", T["OK_FG"])
 
     def _build_maxiv_credit(self, parent, variant=None):
         """Distintivo oficial 'Desarrollado por MaxiV Studio' (light o dark, texto real + logo SVG en Canvas)."""
@@ -3296,24 +3869,59 @@ class MapleCastLiveBoardApp:
         tk.Label(pill, text=" Studio", font=("Segoe UI", 8, "bold"), fg=brand_fg, bg=pill_bg, bd=0, padx=0).pack(side="left")
         return pill
 
+    def _stop_run_pulse(self):
+        job = getattr(self, "_run_pulse_job", None)
+        if job is not None:
+            try:
+                self.root.after_cancel(job)
+            except Exception:
+                pass
+            self._run_pulse_job = None
+
+    def _start_run_pulse(self):
+        self._stop_run_pulse()
+        self._run_pulse_phase = 0.0
+
+        def _tick():
+            try:
+                if not getattr(self, "is_running", False) or not hasattr(self, "_btn_run_wrap"):
+                    self._run_pulse_job = None
+                    return
+                import math as _math
+                self._run_pulse_phase += 0.45
+                s = 0.5 + 0.5 * _math.sin(self._run_pulse_phase)
+                T = getattr(self, "_ui_colors", UI_THEMES["dark"])
+                c_wrap = self._lerp_hex(T["CTA_RUN_BD"], "#7F1D1D", s * 0.55)
+                if self._btn_run_wrap.winfo_exists():
+                    self._btn_run_wrap.config(bg=c_wrap)
+                if hasattr(self, "live_state_badge") and self.live_state_badge.winfo_exists():
+                    self.live_state_badge.config(highlightbackground=self._lerp_hex(T["EMERALD_BD"], T["EMERALD_FG"], s * 0.45))
+                self._run_pulse_job = self.root.after(140, _tick)
+            except (RuntimeError, tk.TclError):
+                self._run_pulse_job = None
+
+        self._run_pulse_job = self.root.after(140, _tick)
+
     def _set_run_button_state(self, running):
-        """Actualiza el botón CTA principal respetando el tema activo (dark / light)."""
+        """Actualiza el botón CTA principal respetando el tema activo y animación de pulso."""
         if not hasattr(self, "btn_run"):
             return
         T = UI_THEMES[self._get_theme_name()]
         if running:
             self._btn_run_idle = False
             self.btn_run.config(
-                text="⏹  DETENER  (Tecla 0)",
+                text="⏹  Detener Automatización",
                 bg=T["CTA_RUN_BG"], fg=T["CTA_RUN_FG"],
                 activebackground=T["CTA_RUN_HOVER"], activeforeground=T["CTA_RUN_FG"],
             )
             if hasattr(self, "_btn_run_wrap"):
                 self._btn_run_wrap.config(bg=T["CTA_RUN_BD"])
+            self._start_run_pulse()
         else:
+            self._stop_run_pulse()
             self._btn_run_idle = True
             self.btn_run.config(
-                text="▶  INICIAR AUTOMATIZACIÓN  (Tecla 0)",
+                text="▶  Iniciar Automatización",
                 bg=T["CTA_IDLE_BG"], fg=T["CTA_IDLE_FG"],
                 activebackground=T["CTA_IDLE_HOVER"], activeforeground=T["CTA_IDLE_FG"],
             )
@@ -3347,7 +3955,7 @@ class MapleCastLiveBoardApp:
         style.configure(
             "Live.Treeview",
             background=CARD, foreground=TEXT, fieldbackground=CARD,
-            rowheight=30, borderwidth=0, relief="flat", font=("Segoe UI", 9),
+            rowheight=32, borderwidth=0, relief="flat", font=("Segoe UI", 9),
         )
         style.layout("Live.Treeview", [("Live.Treeview.treearea", {"sticky": "nswe"})])
         style.configure(
@@ -3401,24 +4009,19 @@ class MapleCastLiveBoardApp:
         title_grp.pack(side="left")
         if ImageTk is not None and os.path.exists(APP_LOGO_PNG):
             try:
-                hdr_im = Image.open(APP_LOGO_PNG).convert("RGBA").resize((34, 34), Image.Resampling.LANCZOS)
+                hdr_im = Image.open(APP_LOGO_PNG).convert("RGBA").resize((36, 36), Image.Resampling.LANCZOS)
                 self._header_logo_photo = ImageTk.PhotoImage(hdr_im)
-                tk.Label(title_grp, image=self._header_logo_photo, bg=BG, bd=0).pack(side="left", padx=(0, 8))
+                tk.Label(title_grp, image=self._header_logo_photo, bg=BG, bd=0).pack(side="left", padx=(0, 9))
             except Exception:
                 self._header_logo_photo = None
         tk.Label(
-            title_grp, text="MapleCast", font=("Segoe UI", 16, "bold"),
+            title_grp, text="Soni3Laws", font=("Segoe UI", 16, "bold"),
             fg=T["BRAND"], bg=BG,
         ).pack(side="left")
         tk.Label(
-            title_grp, text="PRO", font=("Segoe UI", 7, "bold"),
-            fg=T["EMERALD_FG"], bg=T["EMERALD_BG"], padx=6, pady=2,
-            highlightbackground=T["EMERALD_BD"], highlightthickness=1,
-        ).pack(side="left", padx=(8, 0), pady=(3, 0))
-        tk.Label(
             title_grp, text=f"v{APP_VERSION}", font=("Segoe UI", 8),
             fg=MUTED, bg=BG,
-        ).pack(side="left", padx=(7, 0), pady=(3, 0))
+        ).pack(side="left", padx=(8, 0), pady=(4, 0))
         self.live_state_badge = tk.Label(
             title_grp, text="● LISTO", font=("Segoe UI", 7, "bold"),
             fg=T["IDLE_PILL_FG"], bg=T["IDLE_PILL_BG"], padx=8, pady=2,
@@ -3426,13 +4029,15 @@ class MapleCastLiveBoardApp:
         )
         self.live_state_badge.pack(side="left", padx=(9, 0), pady=(3, 0))
 
-        tk.Checkbutton(
-            header, text="Siempre visible", variable=self.always_top_var,
+        chk_pin = tk.Checkbutton(
+            header, text="Fijar", variable=self.always_top_var,
             command=lambda: self.root.attributes("-topmost", self.always_top_var.get()),
             bg=BG, fg=SEC, selectcolor=T["CHECK_SELECT"],
             activebackground=BG, activeforeground=TEXT,
             font=("Segoe UI", 8), cursor="hand2", bd=0, highlightthickness=0,
-        ).pack(side="right")
+        )
+        chk_pin.pack(side="right")
+        self._bind_tooltip(chk_pin, "Mantener la ventana siempre encima del juego")
 
         theme_lbl = "☀ Claro" if theme_name == "dark" else "🌙 Oscuro"
         self._btn_theme_wrap, self.btn_theme = self._make_btn(
@@ -3452,13 +4057,15 @@ class MapleCastLiveBoardApp:
         )
         self._btn_update_wrap.pack(side="right", padx=(0, 5))
         self.btn_update.bind("<Button-3>", lambda _e: self.configure_update_source())
+        self._bind_tooltip(self.btn_update, "Buscar actualizaciones (clic derecho: configurar fuente)")
 
         if CV_VISION:
             self._btn_radar_wrap, self.btn_radar = self._make_btn(
-                header, "Radar CV", self.open_cv_radar_window,
+                header, "Radar", self.open_cv_radar_window,
                 bg=T["BLUE_PILL_BG"], fg=T["BLUE_PILL_FG"], hover_bg=T["BTN_HOVER"], border=T["BLUE_PILL_BD"],
                 font=("Segoe UI", 7, "bold"), padx=8, pady=3,
             )
+            self._bind_tooltip(self.btn_radar, "Abrir vista de radar visual OpenCV en tiempo real")
         else:
             self._btn_radar_wrap, self.btn_radar = self._make_btn(
                 header, "Instalar CV", self.install_opencv_and_restart,
@@ -3467,22 +4074,25 @@ class MapleCastLiveBoardApp:
             )
         self._btn_radar_wrap.pack(side="right", padx=(0, 5))
 
-        # ── 2. Barra segmentada de 4 pestañas (acento ámbar estilo llama) ──
+        # ── 2. Barra segmentada de 4 pestañas con indicador deslizante dorado ──
         tab_bar = tk.Frame(
             self.root, bg=T["TAB_BG"],
             highlightbackground=BORDER, highlightthickness=1,
             padx=3, pady=3,
         )
         tab_bar.pack(fill="x", padx=16, pady=(0, 9))
+        tab_row_inner = tk.Frame(tab_bar, bg=T["TAB_BG"])
+        tab_row_inner.pack(fill="x")
         self._tab_btns = {}
-        self._tab_accents = {}
+        self._tab_wraps = {}
+        self._tab_order = ["live", "metrics", "memory", "security"]
         for tid, tlabel in (
             ("live", "⚡ En Vivo"),
             ("metrics", "📊 Métricas"),
             ("memory", "🧠 Memoria"),
-            ("security", "🛡 Seguridad & Discord"),
+            ("security", "⚙ Ajustes"),
         ):
-            twrap = tk.Frame(tab_bar, bg=T["TAB_BG"])
+            twrap = tk.Frame(tab_row_inner, bg=T["TAB_BG"])
             twrap.pack(side="left", fill="x", expand=True, padx=1)
             tb = tk.Button(
                 twrap, text=tlabel,
@@ -3492,13 +4102,21 @@ class MapleCastLiveBoardApp:
                 fg=TEXT if tid == "live" else MUTED,
                 activebackground=T["TAB_ACTIVE_BG"], activeforeground=TEXT,
                 relief="flat", bd=0, highlightthickness=0,
-                cursor="hand2", pady=5,
+                cursor="hand2", pady=6,
             )
             tb.pack(fill="x")
-            acc = tk.Frame(twrap, bg=ACCENT if tid == "live" else T["TAB_BG"], height=2)
-            acc.pack(fill="x")
             self._tab_btns[tid] = tb
-            self._tab_accents[tid] = acc
+            self._tab_wraps[tid] = twrap
+
+        self._tab_ind_canvas = tk.Canvas(tab_bar, height=3, bg=T["TAB_BG"], highlightthickness=0, bd=0)
+        self._tab_ind_canvas.pack(fill="x", pady=(1, 0))
+        self._tab_ind_rect = self._tab_ind_canvas.create_rectangle(0, 0, 120, 3, fill=ACCENT, outline="")
+        self._tab_ind_anim_job = None
+
+        def _sync_tab_ind(_e=None):
+            self._position_tab_indicator(getattr(self, "_active_tab", "live"), animate=False)
+
+        self._tab_ind_canvas.bind("<Configure>", _sync_tab_ind)
 
         # Contenedor central intercambiable
         self._tab_host = tk.Frame(self.root, bg=BG)
@@ -3523,7 +4141,7 @@ class MapleCastLiveBoardApp:
 
         self.memory_lbl = tk.Label(
             hero_top,
-            text="📍 Desconocido  ·  Sin detectar",
+            text="📍 Ubicación: Sin detectar",
             font=("Segoe UI", 9, "bold"), fg=TEXT, bg=CARD, anchor="w", width=1,
         )
         self.memory_lbl.pack(side="left", fill="x", expand=True)
@@ -3574,7 +4192,7 @@ class MapleCastLiveBoardApp:
         )
         self.load_est_lbl.pack(side="right")
 
-        # ── Tarjeta unificada de control Web Bridge ────────────────────
+        # ── Tarjeta compacta Web Bridge y FSR ──────────────────────────
         ctrl_card = tk.Frame(
             live_page, bg=CARD,
             highlightbackground=BORDER, highlightthickness=1,
@@ -3587,34 +4205,33 @@ class MapleCastLiveBoardApp:
 
         self.bridge_lbl = tk.Label(
             row1,
-            text=f"● Web Bridge ({LIVE_BRIDGE_PORT}): esperando script",
+            text="● Web Bridge · Esperando conexión",
             font=("Segoe UI", 8, "bold"), fg=SEC, bg=CARD, anchor="w",
         )
         self.bridge_lbl.pack(side="left", fill="x", expand=True)
 
-        btn_script_w, _ = self._make_btn(
-            row1, "Script", self.copy_userscript_to_clipboard,
+        btn_scan_w, btn_scan = self._make_btn(
+            row1, "Escanear", self.trigger_preview_scan,
             bg=T["BLUE_BG"], fg=T["BLUE_FG"], hover_bg=T["BLUE_HOVER"], border=T["BLUE_BD"],
             font=("Segoe UI", 8, "bold"), padx=11, pady=3,
         )
-        btn_script_w.pack(side="right", padx=(5, 0))
+        btn_scan_w.pack(side="right", padx=(8, 0))
+        self._bind_tooltip(btn_scan, "Leer nuevamente la tabla web de mapas ahora")
 
-        btn_scan_w, _ = self._make_btn(
-            row1, "Escanear", self.trigger_preview_scan,
-            bg=T["BTN_BG"], fg=T["BTN_FG"], hover_bg=T["BTN_HOVER"], border=T["BTN_BD"],
-            font=("Segoe UI", 8, "bold"), padx=10, pady=3,
+        self.worker_combo = ttk.Combobox(
+            row1, textvariable=self.worker_filter_var, values=("Auto",),
+            width=12, font=("Segoe UI", 8, "bold"), style="Live.TCombobox",
         )
-        btn_scan_w.pack(side="right", padx=(5, 0))
+        self.worker_combo.pack(side="right", padx=(5, 0))
+        self.worker_combo.bind("<<ComboboxSelected>>", lambda _e: self._on_worker_filter_changed())
+        self.worker_combo.bind("<Return>", lambda _e: self._on_worker_filter_changed())
+        self.worker_combo.bind("<FocusOut>", lambda _e: self._on_worker_filter_changed(only_if_changed=True))
+        tk.Label(row1, text="Cuenta", font=("Segoe UI", 8), fg=MUTED, bg=CARD).pack(side="right")
 
-        btn_auto_w, _ = self._make_btn(
-            row1, "Auto-Detectar", self.auto_calibrate_game_and_channels,
-            bg=T["BTN_BG"], fg=TEXT, hover_bg=T["BTN_HOVER"], border=T["BTN_BD"],
-            font=("Segoe UI", 8, "bold"), padx=10, pady=3,
-        )
-        btn_auto_w.pack(side="right")
+        tk.Frame(ctrl_card, bg=DIVIDER, height=1).pack(fill="x", pady=8)
 
         row_fsr = tk.Frame(ctrl_card, bg=CARD)
-        row_fsr.pack(fill="x", pady=(7, 0))
+        row_fsr.pack(fill="x")
         self.fsr_icon_lbl = tk.Label(row_fsr, bg=CARD, bd=0)
         self.fsr_lbl = tk.Label(
             row_fsr,
@@ -3623,59 +4240,11 @@ class MapleCastLiveBoardApp:
         )
         self.fsr_lbl.pack(side="left", fill="x", expand=True)
         tk.Checkbutton(
-            row_fsr, text="Auto FSR (2)", variable=self.auto_fsr_var,
+            row_fsr, text="Auto FSR", variable=self.auto_fsr_var,
             bg=CARD, fg=T["FSR_FG"], selectcolor=T["CHECK_SELECT"],
             activebackground=CARD, activeforeground=T["FSR_FG"],
             font=("Segoe UI", 8, "bold"), cursor="hand2", bd=0, highlightthickness=0,
         ).pack(side="right", padx=(6, 0))
-
-        tk.Frame(ctrl_card, bg=DIVIDER, height=1).pack(fill="x", pady=8)
-
-        row2 = tk.Frame(ctrl_card, bg=CARD)
-        row2.pack(fill="x")
-
-        tk.Label(row2, text="Cuenta", font=("Segoe UI", 8), fg=MUTED, bg=CARD).pack(side="left")
-        self.worker_combo = ttk.Combobox(
-            row2, textvariable=self.worker_filter_var, values=("Auto",),
-            width=11, font=("Segoe UI", 8, "bold"), style="Live.TCombobox",
-        )
-        self.worker_combo.pack(side="left", padx=(5, 10))
-        self.worker_combo.bind("<<ComboboxSelected>>", lambda _e: self._on_worker_filter_changed())
-        self.worker_combo.bind("<Return>", lambda _e: self._on_worker_filter_changed())
-        self.worker_combo.bind("<FocusOut>", lambda _e: self._on_worker_filter_changed(only_if_changed=True))
-
-        tk.Label(row2, text="Tecla", font=("Segoe UI", 8), fg=MUTED, bg=CARD).pack(side="left")
-        tk.Entry(
-            row2, textvariable=self.channel_key_var, width=3,
-            font=("Segoe UI", 8, "bold"), bg=INPUT_BG, fg=T["BLUE_PILL_FG"],
-            insertbackground=TEXT, bd=0, relief="flat", justify="center",
-            highlightbackground=INPUT_BD, highlightcolor=ACCENT, highlightthickness=1,
-        ).pack(side="left", padx=(5, 9), ipady=2)
-
-        tk.Checkbutton(
-            row2, text="Subir", variable=self.scroll_top_var,
-            bg=CARD, fg=SEC, selectcolor=T["CHECK_SELECT"],
-            activebackground=CARD, activeforeground=TEXT,
-            font=("Segoe UI", 8), cursor="hand2", bd=0, highlightthickness=0,
-        ).pack(side="left")
-
-        # Grupo segmentado Manual | Web | Juego | CH (como en el diseño)
-        manual_grp = tk.Frame(row2, bg=CARD_ALT, highlightbackground=BORDER, highlightthickness=1)
-        manual_grp.pack(side="right")
-        tk.Label(manual_grp, text="Manual", font=("Segoe UI", 7, "bold"), fg=TEXT, bg=CARD_ALT, padx=7, pady=2).pack(side="left")
-        for label_m, cmd_m in (
-            ("Web", self.start_board_calibration),
-            ("Juego", self.start_game_calibration),
-            ("CH", self.start_channel_calibration),
-        ):
-            tk.Frame(manual_grp, bg=BORDER, width=1).pack(side="left", fill="y")
-            mb = tk.Button(
-                manual_grp, text=label_m, command=cmd_m,
-                font=("Segoe UI", 7, "bold"), bg=CARD, fg=SEC,
-                activebackground=T["BTN_HOVER"], activeforeground=TEXT,
-                relief="flat", bd=0, highlightthickness=0, cursor="hand2", padx=7, pady=2,
-            )
-            mb.pack(side="left")
 
         # ── Tarjeta principal de Mapas en Vivo ─────────────────────────
         table_card = tk.Frame(
@@ -3704,67 +4273,31 @@ class MapleCastLiveBoardApp:
         tc = tk.Frame(table_card, bg=CARD)
         tc.pack(fill="both", expand=True, padx=1)
 
-        cols = ("step", "map", "channels", "status", "timer")
-        self.tree = ttk.Treeview(
-            tc, columns=cols, show="tree headings", height=6,
-            selectmode="browse", style="Live.Treeview",
-        )
-        self.tree.heading("#0", text="", anchor="center")
-        self.tree.heading("step", text="#")
-        self.tree.heading("map", text="Mapa", anchor="w")
-        self.tree.heading("channels", text="Canales")
-        self.tree.heading("status", text="Estado")
-        self.tree.heading("timer", text="Totem (10m)")
-
-        self.tree.column("#0", width=34, minwidth=34, anchor="center", stretch=False)
-        self.tree.column("step", width=36, anchor="center", stretch=False)
-        self.tree.column("map", width=184, anchor="w")
-        self.tree.column("channels", width=132, anchor="center")
-        self.tree.column("status", width=128, anchor="center")
-        self.tree.column("timer", width=90, anchor="center", stretch=False)
-
-        for tag_name, (tbg, tfg) in T["TAGS"].items():
-            self.tree.tag_configure(tag_name, background=tbg, foreground=tfg)
-
-        sb = ttk.Scrollbar(tc, orient="vertical", command=self.tree.yview, style="Live.Vertical.TScrollbar")
-        self.tree.configure(yscrollcommand=sb.set)
-        self.tree.pack(side="left", fill="both", expand=True)
-        sb.pack(side="right", fill="y")
+        self.tree = LiveMapTableCanvas(tc, theme=T)
+        self.tree.pack(fill="both", expand=True)
 
         tk.Frame(table_card, bg=DIVIDER, height=1).pack(fill="x")
 
         tbtns = tk.Frame(table_card, bg=CARD, padx=10, pady=8)
         tbtns.pack(fill="x")
 
-        btn_reset_w, _ = self._make_btn(
+        btn_reset_w, btn_reset = self._make_btn(
             tbtns, "Reset", self.reset_entries,
             bg=T["BTN_BG"], fg=T["BTN_FG"], hover_bg=T["BTN_HOVER"], border=T["BTN_BD"],
-            font=("Segoe UI", 8, "bold"), padx=10, pady=3,
+            font=("Segoe UI", 8, "bold"), padx=12, pady=3,
         )
         btn_reset_w.pack(side="left")
+        self._bind_tooltip(btn_reset, "Limpiar la lista de mapas y estados de la ronda")
 
-        tk.Checkbutton(
-            tbtns, text="Verificar CH (todos)", variable=self.verify_channel_var,
-            bg=CARD, fg=SEC, selectcolor=T["CHECK_SELECT"],
-            activebackground=CARD, activeforeground=TEXT,
-            font=("Segoe UI", 8), cursor="hand2", bd=0, highlightthickness=0,
-        ).pack(side="left", padx=(10, 0))
-
-        tk.Checkbutton(
-            tbtns, text="Bloquear mouse en CH", variable=self.lock_mouse_on_cc_var,
-            bg=CARD, fg=SEC, selectcolor=T["CHECK_SELECT"],
-            activebackground=CARD, activeforeground=TEXT,
-            font=("Segoe UI", 8), cursor="hand2", bd=0, highlightthickness=0,
-        ).pack(side="left", padx=(8, 0))
-
-        btn_test_w, _ = self._make_btn(
+        btn_test_w, btn_test = self._make_btn(
             tbtns, "Probar mapa", self.test_selected_entry,
             bg=T["BLUE_BG"], fg=T["BLUE_FG"], hover_bg=T["BLUE_HOVER"], border=T["BLUE_BD"],
             font=("Segoe UI", 8, "bold"), padx=12, pady=3,
         )
         btn_test_w.pack(side="right")
+        self._bind_tooltip(btn_test, "Ir al mapa seleccionado en la tabla para probar el teleport")
 
-        # ── Controles de ejecución (Tab En Vivo) ───────────────────────
+        # ── Controles rápidos de ejecución (Tab En Vivo) ───────────────
         ctrl = tk.Frame(live_page, bg=BG)
         ctrl.pack(fill="x", padx=16, pady=(0, 6))
 
@@ -3772,7 +4305,7 @@ class MapleCastLiveBoardApp:
         cyc_card.pack(fill="x", pady=(0, 8))
 
         cyc_row = tk.Frame(cyc_card, bg=CARD)
-        cyc_row.pack(fill="x", pady=(0, 7))
+        cyc_row.pack(fill="x")
 
         tk.Checkbutton(
             cyc_row, text="Repetir cada", variable=self.auto_repeat_var,
@@ -3781,57 +4314,44 @@ class MapleCastLiveBoardApp:
             font=("Segoe UI", 8), cursor="hand2", bd=0, highlightthickness=0,
         ).pack(side="left")
         tk.Entry(
-            cyc_row, textvariable=self.interval_minutes_var, width=6,
+            cyc_row, textvariable=self.interval_minutes_var, width=5,
             font=("Segoe UI", 8, "bold"), bg=INPUT_BG, fg=TEXT,
             insertbackground=TEXT, bd=0, relief="flat", justify="center",
             highlightbackground=INPUT_BD, highlightcolor=ACCENT, highlightthickness=1,
-        ).pack(side="left", padx=5, ipady=2)
+        ).pack(side="left", padx=4, ipady=2)
         tk.Label(cyc_row, text="min", font=("Segoe UI", 8), fg=MUTED, bg=CARD).pack(side="left")
 
-        tk.Checkbutton(
-            cyc_row, text="Alarmas", variable=self.sound_alarms_var,
-            bg=CARD, fg=SEC, selectcolor=T["CHECK_SELECT"],
-            activebackground=CARD, activeforeground=TEXT,
-            font=("Segoe UI", 8), cursor="hand2", bd=0, highlightthickness=0,
-        ).pack(side="left", padx=(10, 0))
-
-        tk.Checkbutton(
-            cyc_row, text="Ciudad (1 → Enter)", variable=self.return_town_key1_var,
-            bg=CARD, fg=SEC, selectcolor=T["CHECK_SELECT"],
-            activebackground=CARD, activeforeground=TEXT,
-            font=("Segoe UI", 8), cursor="hand2", bd=0, highlightthickness=0,
-        ).pack(side="right")
-
-        fam_row = tk.Frame(cyc_card, bg=CARD)
-        fam_row.pack(fill="x")
-
-        tk.Checkbutton(
-            fam_row, text="Familiars F7 cada", variable=self.auto_familiar_var,
-            bg=CARD, fg=SEC, selectcolor=T["CHECK_SELECT"],
-            activebackground=CARD, activeforeground=TEXT,
-            font=("Segoe UI", 8), cursor="hand2", bd=0, highlightthickness=0,
-        ).pack(side="left")
-        tk.Entry(
-            fam_row, textvariable=self.familiar_interval_var, width=4,
-            font=("Segoe UI", 8, "bold"), bg=INPUT_BG, fg=TEXT,
-            insertbackground=TEXT, bd=0, relief="flat", justify="center",
-            highlightbackground=INPUT_BD, highlightcolor=T["VIOLET_FG"], highlightthickness=1,
-        ).pack(side="left", padx=5, ipady=2)
-        tk.Label(fam_row, text="min", font=("Segoe UI", 8), fg=MUTED, bg=CARD).pack(side="left")
-
-        btn_fam_w, _ = self._make_btn(
-            fam_row, "Recargar F7", self.trigger_manual_familiar_recharge,
-            bg=T["VIOLET_BG"], fg=T["VIOLET_FG"], hover_bg=T["VIOLET_HOVER"], border=T["VIOLET_BD"],
-            font=("Segoe UI", 8, "bold"), padx=11, pady=3,
+        btn_passive_w, btn_passive = self._make_btn(
+            cyc_row, "Activar Pasiva", self.trigger_manual_passive_skill,
+            bg=T["BLUE_PILL_BG"], fg=T["BLUE_PILL_FG"], hover_bg=T["BTN_HOVER"], border=T["BLUE_PILL_BD"],
+            font=("Segoe UI", 8, "bold"), padx=9, pady=3,
         )
-        btn_fam_w.pack(side="right")
+        btn_passive_w.pack(side="right")
+        self._bind_tooltip(btn_passive, "Activar manualmente la skill pasiva (tecla configurada en Ajustes)")
+
+        btn_fam_w, btn_fam = self._make_btn(
+            cyc_row, "Recargar Fam", self.trigger_manual_familiar_recharge,
+            bg=T["VIOLET_BG"], fg=T["VIOLET_FG"], hover_bg=T["VIOLET_HOVER"], border=T["VIOLET_BD"],
+            font=("Segoe UI", 8, "bold"), padx=9, pady=3,
+        )
+        btn_fam_w.pack(side="right", padx=(0, 5))
+        self._bind_tooltip(btn_fam, "Recargar e invocar familiares manualmente ahora")
+
+        self._btn_stop_round_wrap, self.btn_stop_round = self._make_btn(
+            cyc_row, "Fin de ronda", self.toggle_stop_after_round,
+            bg=T["BTN_BG"], fg=T["BTN_FG"], hover_bg=T["BTN_HOVER"], border=T["BTN_BD"],
+            font=("Segoe UI", 8, "bold"), padx=9, pady=3,
+        )
+        self._btn_stop_round_wrap.pack(side="right", padx=(0, 5))
+        self._bind_tooltip(self.btn_stop_round, "Termina la ronda actual, vuelve a ciudad y se detiene solo")
+        self._refresh_stop_after_round_btn()
 
         self._btn_run_idle = True
         self._btn_run_wrap = tk.Frame(ctrl, bg=T["CTA_IDLE_BD"], bd=0, highlightthickness=0)
         self._btn_run_wrap.pack(fill="x")
         self.btn_run = tk.Button(
             self._btn_run_wrap,
-            text="▶  INICIAR AUTOMATIZACIÓN  (Tecla 0)",
+            text="▶  Iniciar Automatización",
             font=("Segoe UI", 10, "bold"),
             bg=T["CTA_IDLE_BG"], fg=T["CTA_IDLE_FG"],
             activebackground=T["CTA_IDLE_HOVER"], activeforeground=T["CTA_IDLE_FG"],
@@ -3842,11 +4362,11 @@ class MapleCastLiveBoardApp:
 
         def _run_enter(_e):
             t_cur = self._ui_colors
-            self.btn_run.config(bg=t_cur["CTA_IDLE_HOVER"] if self._btn_run_idle else t_cur["CTA_RUN_HOVER"])
+            self._animate_bg(self.btn_run, t_cur["CTA_IDLE_HOVER"] if self._btn_run_idle else t_cur["CTA_RUN_HOVER"])
 
         def _run_leave(_e):
             t_cur = self._ui_colors
-            self.btn_run.config(bg=t_cur["CTA_IDLE_BG"] if self._btn_run_idle else t_cur["CTA_RUN_BG"])
+            self._animate_bg(self.btn_run, t_cur["CTA_IDLE_BG"] if self._btn_run_idle else t_cur["CTA_RUN_BG"])
 
         self.btn_run.bind("<Enter>", _run_enter)
         self.btn_run.bind("<Leave>", _run_leave)
@@ -3873,6 +4393,65 @@ class MapleCastLiveBoardApp:
         self._build_security_discord_tab(self._tab_frames["security"], BG, CARD, BORDER, DIVIDER, INPUT_BG, INPUT_BD, TEXT, SEC, MUTED)
         self._refresh_fsr_banner_ui()
 
+    def _position_tab_indicator(self, tab_id, animate=True):
+        cvs = getattr(self, "_tab_ind_canvas", None)
+        rect = getattr(self, "_tab_ind_rect", None)
+        if cvs is None or rect is None:
+            return
+        try:
+            if not cvs.winfo_exists():
+                return
+            w_total = int(cvs.winfo_width())
+            if w_total <= 4:
+                return
+            twrap = getattr(self, "_tab_wraps", {}).get(tab_id)
+            if twrap is not None and twrap.winfo_width() > 4:
+                tx0 = float(twrap.winfo_x()) + 6.0
+                tx1 = tx0 + max(12.0, float(twrap.winfo_width()) - 12.0)
+            else:
+                order = getattr(self, "_tab_order", ["live", "metrics", "memory", "security"])
+                idx = order.index(tab_id) if tab_id in order else 0
+                seg = w_total / float(max(1, len(order)))
+                tx0 = idx * seg + 6.0
+                tx1 = (idx + 1) * seg - 6.0
+
+            prev_job = getattr(self, "_tab_ind_anim_job", None)
+            if prev_job is not None:
+                try:
+                    cvs.after_cancel(prev_job)
+                except Exception:
+                    pass
+                self._tab_ind_anim_job = None
+
+            T = getattr(self, "_ui_colors", UI_THEMES["dark"])
+            cvs.itemconfigure(rect, fill=T["ACCENT"])
+            if not animate:
+                cvs.coords(rect, tx0, 0, tx1, 3)
+                return
+
+            cur = cvs.coords(rect)
+            cx0, cx1 = (float(cur[0]), float(cur[2])) if len(cur) == 4 else (tx0, tx1)
+            steps = 8
+
+            def _glide(i):
+                try:
+                    if not cvs.winfo_exists():
+                        return
+                    t = 1.0 - ((1.0 - (i / float(steps))) ** 3)
+                    nx0 = cx0 + (tx0 - cx0) * t
+                    nx1 = cx1 + (tx1 - cx1) * t
+                    cvs.coords(rect, nx0, 0, nx1, 3)
+                    if i < steps:
+                        self._tab_ind_anim_job = cvs.after(16, lambda: _glide(i + 1))
+                    else:
+                        self._tab_ind_anim_job = None
+                except (RuntimeError, tk.TclError):
+                    pass
+
+            _glide(1)
+        except (RuntimeError, tk.TclError):
+            pass
+
     def _switch_tab(self, tab_id):
         if tab_id not in getattr(self, "_tab_frames", {}):
             return
@@ -3881,16 +4460,14 @@ class MapleCastLiveBoardApp:
         for tid, frm in self._tab_frames.items():
             frm.pack_forget()
             btn = self._tab_btns.get(tid)
-            acc = getattr(self, "_tab_accents", {}).get(tid)
             if btn is not None:
                 if tid == tab_id:
-                    btn.config(bg=T["TAB_ACTIVE_BG"], fg=T["TEXT"])
-                    if acc is not None:
-                        acc.config(bg=T["ACCENT"])
+                    btn.config(fg=T["TEXT"])
+                    self._animate_bg(btn, T["TAB_ACTIVE_BG"], steps=4, interval_ms=14)
                 else:
-                    btn.config(bg=T["TAB_BG"], fg=T["MUTED"])
-                    if acc is not None:
-                        acc.config(bg=T["TAB_BG"])
+                    btn.config(fg=T["MUTED"])
+                    self._animate_bg(btn, T["TAB_BG"], steps=4, interval_ms=14)
+        self._position_tab_indicator(tab_id, animate=True)
         self._tab_frames[tab_id].pack(fill="both", expand=True)
         if tab_id == "metrics":
             self._refresh_metrics_ui()
@@ -3985,7 +4562,7 @@ class MapleCastLiveBoardApp:
         chart_card.pack(fill="x", padx=16, pady=(0, 8))
         chdr = tk.Frame(chart_card, bg=CARD)
         chdr.pack(fill="x", pady=(0, 5))
-        tk.Label(chdr, text="Historial de duración (últimas 15 rondas)", font=("Segoe UI", 8, "bold"), fg=TEXT, bg=CARD).pack(side="left")
+        tk.Label(chdr, text="Historial de rondas", font=("Segoe UI", 8, "bold"), fg=TEXT, bg=CARD).pack(side="left")
         self._metrics_cap_lbl = tk.Label(chdr, text="Cap. 8m: --", font=("Segoe UI", 7, "bold"), fg=T["INFO_FG"], bg=CARD, anchor="e")
         self._metrics_cap_lbl.pack(side="right")
         self.metrics_chart_canvas = tk.Canvas(chart_card, height=84, bg=T["CHART_BG"], highlightthickness=1, highlightbackground=DIVIDER)
@@ -3995,6 +4572,85 @@ class MapleCastLiveBoardApp:
         for dot_c, dot_txt in (("#10B981", "Limpia"), ("#F59E0B", "Con error/recup."), ("#EF4444", "Abortada"), (T["INFO_FG"], "Meta ciclo")):
             tk.Label(legend_row, text="●", font=("Segoe UI", 7), fg=dot_c, bg=CARD).pack(side="left")
             tk.Label(legend_row, text=f" {dot_txt}   ", font=("Segoe UI", 7), fg=MUTED, bg=CARD).pack(side="left")
+
+        # Distribución de errores y soluciones automáticas (gráfico horizontal)
+        echart_card = tk.Frame(inner, bg=CARD, highlightbackground=BORDER, highlightthickness=1, padx=12, pady=8)
+        echart_card.pack(fill="x", padx=16, pady=(0, 8))
+        echdr = tk.Frame(echart_card, bg=CARD)
+        echdr.pack(fill="x", pady=(0, 5))
+        tk.Label(echdr, text="Distribución de errores y soluciones", font=("Segoe UI", 8, "bold"), fg=TEXT, bg=CARD).pack(side="left")
+        self._metrics_res_rate_lbl = tk.Label(echdr, text="Resolución automática: 100%", font=("Segoe UI", 7, "bold"), fg=T["OK_FG"], bg=CARD, anchor="e")
+        self._metrics_res_rate_lbl.pack(side="right")
+        self.metrics_error_chart_canvas = tk.Canvas(echart_card, height=112, bg=T["CHART_BG"], highlightthickness=1, highlightbackground=DIVIDER)
+        self.metrics_error_chart_canvas.pack(fill="x")
+        e_legend = tk.Frame(echart_card, bg=CARD)
+        e_legend.pack(fill="x", pady=(4, 0))
+        for dot_c, dot_txt in (("#16A368", "Resuelto automáticamente"), ("#F59E0B", "Total / Pendiente")):
+            tk.Label(e_legend, text="●", font=("Segoe UI", 7), fg=dot_c, bg=CARD).pack(side="left")
+            tk.Label(e_legend, text=f" {dot_txt}   ", font=("Segoe UI", 7), fg=MUTED, bg=CARD).pack(side="left")
+
+        # Auto-aprendizaje de errores (reglas activas que se aplican automáticamente)
+        rcard = tk.Frame(inner, bg=CARD, highlightbackground=BORDER, highlightthickness=1)
+        rcard.pack(fill="x", padx=16, pady=(0, 8))
+        rhdr = tk.Frame(rcard, bg=CARD, padx=12, pady=7)
+        rhdr.pack(fill="x")
+        r_left = tk.Frame(rhdr, bg=CARD)
+        r_left.pack(side="left", fill="x", expand=True)
+        tk.Label(r_left, text="Auto-aprendizaje de errores (Reglas activas)", font=("Segoe UI", 9, "bold"), fg=TEXT, bg=CARD, anchor="w").pack(fill="x")
+        tk.Label(r_left, text="Aprende automáticamente de fallos repetidos para ajustar tiempos, verificación y defensas.", font=("Segoe UI", 7), fg=MUTED, bg=CARD, anchor="w").pack(fill="x")
+        r_right = tk.Frame(rhdr, bg=CARD)
+        r_right.pack(side="right")
+        self._metrics_rules_cnt_lbl = tk.Label(r_right, text="0 reglas activas", font=("Segoe UI", 7, "bold"), fg=T["ACCENT"], bg=CARD)
+        self._metrics_rules_cnt_lbl.pack(side="left", padx=(0, 8))
+        w_clr_r, _ = self._make_btn(r_right, "Limpiar reglas", self._clear_learned_rules_ui, bg=T["BTN_BG"], fg=T["BTN_FG"], hover_bg=T["BTN_HOVER"], border=T["BTN_BD"], font=("Segoe UI", 7, "bold"), padx=8, pady=2)
+        w_clr_r.pack(side="left")
+
+        tk.Frame(rcard, bg=DIVIDER, height=1).pack(fill="x")
+        rtc = tk.Frame(rcard, bg=CARD)
+        rtc.pack(fill="x", padx=1)
+        rcols = ("target", "issue", "action", "prevented")
+        self.metrics_rules_tree = ttk.Treeview(rtc, columns=rcols, show="headings", height=4, style="Live.Treeview")
+        for col, lbl, w, anc in (
+            ("target", "Objetivo", 140, "w"),
+            ("issue", "Error repetido", 120, "w"),
+            ("action", "Solución automática", 255, "w"),
+            ("prevented", "Evitados", 62, "center"),
+        ):
+            self.metrics_rules_tree.heading(col, text=lbl, anchor=anc)
+            self.metrics_rules_tree.column(col, width=w, anchor=anc, stretch=(col == "action"))
+        self.metrics_rules_tree.tag_configure("rule", background=CARD, foreground=TEXT)
+        self.metrics_rules_tree.tag_configure("empty", background=CARD, foreground=MUTED)
+        self.metrics_rules_tree.pack(fill="x")
+
+        # Registro cronológico de errores y soluciones aplicadas
+        evcard = tk.Frame(inner, bg=CARD, highlightbackground=BORDER, highlightthickness=1)
+        evcard.pack(fill="x", padx=16, pady=(0, 8))
+        evhdr = tk.Frame(evcard, bg=CARD, padx=12, pady=7)
+        evhdr.pack(fill="x")
+        tk.Label(evhdr, text="Registro de errores y soluciones", font=("Segoe UI", 9, "bold"), fg=TEXT, bg=CARD, anchor="w").pack(fill="x")
+        tk.Label(evhdr, text="Detalle en vivo de qué ocurrió en cada incidente y cómo lo resolvió Soni3Laws.", font=("Segoe UI", 7), fg=MUTED, bg=CARD, anchor="w").pack(fill="x")
+
+        tk.Frame(evcard, bg=DIVIDER, height=1).pack(fill="x")
+        evtc = tk.Frame(evcard, bg=CARD)
+        evtc.pack(fill="x", padx=1)
+        evcols = ("time", "event", "where", "solution", "state")
+        self.metrics_events_tree = ttk.Treeview(evtc, columns=evcols, show="headings", height=5, style="Live.Treeview")
+        for col, lbl, w, anc in (
+            ("time", "Hora", 64, "center"),
+            ("event", "Incidente", 118, "w"),
+            ("where", "Mapa / CH", 138, "w"),
+            ("solution", "Solución aplicada", 205, "w"),
+            ("state", "Estado", 62, "center"),
+        ):
+            self.metrics_events_tree.heading(col, text=lbl, anchor=anc)
+            self.metrics_events_tree.column(col, width=w, anchor=anc, stretch=(col == "solution"))
+        self.metrics_events_tree.tag_configure("ok", background=CARD, foreground=T["OK_FG"])
+        self.metrics_events_tree.tag_configure("warn", background=T["METRIC_WARN_BG"], foreground=T["METRIC_WARN_FG"])
+        self.metrics_events_tree.tag_configure("empty", background=CARD, foreground=MUTED)
+        evsb = ttk.Scrollbar(evtc, orient="vertical", command=self.metrics_events_tree.yview, style="Live.Vertical.TScrollbar")
+        self.metrics_events_tree.configure(yscrollcommand=evsb.set)
+        self.metrics_events_tree.pack(side="left", fill="x", expand=True)
+        evsb.pack(side="right", fill="y")
 
         # Franja de canales con más fallos
         pch_card = tk.Frame(inner, bg=CARD, highlightbackground=BORDER, highlightthickness=1, padx=12, pady=6)
@@ -4046,13 +4702,13 @@ class MapleCastLiveBoardApp:
         mbar = tk.Frame(mcard, bg=CARD, padx=10, pady=8)
         mbar.pack(fill="x")
 
-        w_cp, _ = self._make_btn(mbar, "Copiar resumen", self.copy_metrics_report, bg=T["BTN_BG"], fg=T["BTN_FG"], hover_bg=T["BTN_HOVER"], border=T["BTN_BD"], font=("Segoe UI", 8, "bold"), padx=9, pady=3)
+        w_cp, _ = self._make_btn(mbar, "Copiar", self.copy_metrics_report, bg=T["BTN_BG"], fg=T["BTN_FG"], hover_bg=T["BTN_HOVER"], border=T["BTN_BD"], font=("Segoe UI", 8, "bold"), padx=11, pady=3)
         w_cp.pack(side="left")
-        w_csv, _ = self._make_btn(mbar, "Exportar CSV", self.export_metrics_csv, bg=T["TEAL_BTN_BG"], fg=T["TEAL_BTN_FG"], hover_bg=T["TEAL_BTN_HOVER"], border=T["TEAL_BTN_BD"], font=("Segoe UI", 8, "bold"), padx=9, pady=3)
+        w_csv, _ = self._make_btn(mbar, "Exportar CSV", self.export_metrics_csv, bg=T["TEAL_BTN_BG"], fg=T["TEAL_BTN_FG"], hover_bg=T["TEAL_BTN_HOVER"], border=T["TEAL_BTN_BD"], font=("Segoe UI", 8, "bold"), padx=10, pady=3)
         w_csv.pack(side="left", padx=(6, 0))
-        w_dc, _ = self._make_btn(mbar, "Enviar a Discord", self.send_metrics_to_discord, bg=T["INDIGO_BTN_BG"], fg=T["INDIGO_BTN_FG"], hover_bg=T["INDIGO_BTN_HOVER"], border=T["INDIGO_BTN_BD"], font=("Segoe UI", 8, "bold"), padx=9, pady=3)
+        w_dc, _ = self._make_btn(mbar, "Enviar a Discord", self.send_metrics_to_discord, bg=T["INDIGO_BTN_BG"], fg=T["INDIGO_BTN_FG"], hover_bg=T["INDIGO_BTN_HOVER"], border=T["INDIGO_BTN_BD"], font=("Segoe UI", 8, "bold"), padx=10, pady=3)
         w_dc.pack(side="left", padx=(6, 0))
-        w_rs, _ = self._make_btn(mbar, "Reiniciar sesión", self.reset_session_metrics, bg=T["RED_BTN_BG"], fg=T["RED_BTN_FG"], hover_bg=T["RED_BTN_HOVER"], border=T["RED_BTN_BD"], font=("Segoe UI", 8), padx=9, pady=3)
+        w_rs, _ = self._make_btn(mbar, "Reiniciar", self.reset_session_metrics, bg=T["RED_BTN_BG"], fg=T["RED_BTN_FG"], hover_bg=T["RED_BTN_HOVER"], border=T["RED_BTN_BD"], font=("Segoe UI", 8), padx=11, pady=3)
         w_rs.pack(side="right")
 
     def _build_memory_tab(self, parent, BG, CARD, BORDER, DIVIDER, INPUT_BG, INPUT_BD, TEXT, SEC, MUTED):
@@ -4085,7 +4741,7 @@ class MapleCastLiveBoardApp:
 
         tk.Checkbutton(
             ctrl_mem,
-            text="Verificar nombre en minimapa (OCR rápido) y portapapeles al entrar a cada mapa",
+            text="Verificar mapa automáticamente (minimapa y portapapeles)",
             variable=self.verify_minimap_ocr_var,
             command=lambda: self.save_config(),
             bg=CARD, fg=TEXT, selectcolor=T["CHECK_SELECT"],
@@ -4117,7 +4773,7 @@ class MapleCastLiveBoardApp:
         th.pack(fill="x")
         tk.Label(th, text="Memoria persistente de mapas y alias aprendidos", font=("Segoe UI", 9, "bold"), fg=TEXT, bg=CARD).pack(side="left")
         _cat_cnt = self._route_memory.catalog_count() if getattr(self, "_route_memory", None) is not None and hasattr(self._route_memory, "catalog_count") else 0
-        self._mem_catalog_lbl = tk.Label(th, text=f"Catálogo: {_cat_cnt} mapas · map_route_memory.json", font=("Segoe UI", 7), fg=MUTED, bg=CARD)
+        self._mem_catalog_lbl = tk.Label(th, text=f"{_cat_cnt} mapas en catálogo", font=("Segoe UI", 7), fg=MUTED, bg=CARD)
         self._mem_catalog_lbl.pack(side="right")
 
         tk.Frame(tcard, bg=DIVIDER, height=1).pack(fill="x")
@@ -4149,17 +4805,32 @@ class MapleCastLiveBoardApp:
         mbar = tk.Frame(tcard, bg=CARD, padx=10, pady=8)
         mbar.pack(fill="x")
 
-        w_ocr, _ = self._make_btn(mbar, "Probar OCR minimapa", self.test_minimap_ocr_now, bg=T["BLUE_BG"], fg=T["BLUE_FG"], hover_bg=T["BLUE_HOVER"], border=T["BLUE_BD"], font=("Segoe UI", 8, "bold"), padx=10, pady=3)
+        w_ocr, _ = self._make_btn(mbar, "Probar OCR", self.test_minimap_ocr_now, bg=T["BLUE_BG"], fg=T["BLUE_FG"], hover_bg=T["BLUE_HOVER"], border=T["BLUE_BD"], font=("Segoe UI", 8, "bold"), padx=11, pady=3)
         w_ocr.pack(side="left")
-        w_ai_mm, _ = self._make_btn(mbar, "🤖 Verificar mapa (IA)", self.verify_current_map_with_ai_now, bg=T["INDIGO_BTN_BG"], fg=T["INDIGO_BTN_FG"], hover_bg=T["INDIGO_BTN_HOVER"], border=T["INDIGO_BTN_BD"], font=("Segoe UI", 8, "bold"), padx=10, pady=3)
+        w_ai_mm, _ = self._make_btn(mbar, "Verificar IA", self.verify_current_map_with_ai_now, bg=T["INDIGO_BTN_BG"], fg=T["INDIGO_BTN_FG"], hover_bg=T["INDIGO_BTN_HOVER"], border=T["INDIGO_BTN_BD"], font=("Segoe UI", 8, "bold"), padx=11, pady=3)
         w_ai_mm.pack(side="left", padx=(6, 0))
-        w_fg, _ = self._make_btn(mbar, "Olvidar mapa", self.forget_selected_memory_map, bg=T["BTN_BG"], fg=T["BTN_FG"], hover_bg=T["BTN_HOVER"], border=T["BTN_BD"], font=("Segoe UI", 8), padx=10, pady=3)
+        w_fg, _ = self._make_btn(mbar, "Olvidar", self.forget_selected_memory_map, bg=T["BTN_BG"], fg=T["BTN_FG"], hover_bg=T["BTN_HOVER"], border=T["BTN_BD"], font=("Segoe UI", 8), padx=11, pady=3)
         w_fg.pack(side="left", padx=(6, 0))
-        w_cl, _ = self._make_btn(mbar, "Limpiar memoria", self.clear_route_memory, bg=T["RED_BTN_BG"], fg=T["RED_BTN_FG"], hover_bg=T["RED_BTN_HOVER"], border=T["RED_BTN_BD"], font=("Segoe UI", 8), padx=10, pady=3)
+        w_cl, _ = self._make_btn(mbar, "Limpiar", self.clear_route_memory, bg=T["RED_BTN_BG"], fg=T["RED_BTN_FG"], hover_bg=T["RED_BTN_HOVER"], border=T["RED_BTN_BD"], font=("Segoe UI", 8), padx=11, pady=3)
         w_cl.pack(side="right")
 
     def _build_security_discord_tab(self, parent, BG, CARD, BORDER, DIVIDER, INPUT_BG, INPUT_BD, TEXT, SEC, MUTED):
         T = getattr(self, "_ui_colors", UI_THEMES["dark"])
+
+        # Barra fija superior de salto rápido + Guardar todo
+        jump_bar = tk.Frame(parent, bg=CARD, highlightbackground=BORDER, highlightthickness=1, padx=8, pady=5)
+        jump_bar.pack(fill="x", padx=16, pady=(0, 8))
+        jump_links = tk.Frame(jump_bar, bg=CARD)
+        jump_links.pack(side="left", fill="x", expand=True)
+
+        w_save_all, btn_save_all = self._make_btn(
+            jump_bar, "Guardar todo", self._save_all_settings_ui,
+            bg=T["EMERALD_BG"], fg=T["EMERALD_FG"], hover_bg=T["TEAL_BTN_HOVER"], border=T["EMERALD_BD"],
+            font=("Segoe UI", 7, "bold"), padx=9, pady=2,
+        )
+        w_save_all.pack(side="right", padx=(6, 0))
+        self._bind_tooltip(btn_save_all, "Guardar teclas, calibración, guardián, Discord, IA y voz")
+
         scroll_wrap = tk.Frame(parent, bg=BG)
         scroll_wrap.pack(fill="both", expand=True, padx=0, pady=0)
 
@@ -4175,65 +4846,203 @@ class MapleCastLiveBoardApp:
         inner.bind("<Configure>", lambda _e: s_canvas.configure(scrollregion=s_canvas.bbox("all")))
         s_canvas.bind("<Configure>", lambda e: s_canvas.itemconfigure(s_win_id, width=e.width))
 
+        self._settings_cards = {}
+
+        def _jump_to(card_key):
+            card = self._settings_cards.get(card_key)
+            if card is None:
+                return
+            try:
+                inner.update_idletasks()
+                total_h = max(1, int(inner.winfo_height()) - int(s_canvas.winfo_height()))
+                frac = max(0.0, min(1.0, (float(card.winfo_y()) - 4.0) / float(total_h)))
+                s_canvas.yview_moveto(frac)
+            except Exception:
+                pass
+
+        for j_lbl, j_key in (
+            ("Teclas", "keys"),
+            ("Calibración", "calib"),
+            ("Recorrido", "route"),
+            ("Guardián", "guardian"),
+            ("Discord", "discord"),
+            ("IA", "ai"),
+            ("Voz", "voice"),
+            ("Licencia", "license"),
+        ):
+            jb = tk.Button(
+                jump_links, text=j_lbl, command=lambda k=j_key: _jump_to(k),
+                font=("Segoe UI", 7, "bold"), bg=CARD, fg=SEC,
+                activebackground=T["BTN_HOVER"], activeforeground=T["ACCENT"],
+                relief="flat", bd=0, highlightthickness=0, cursor="hand2", padx=5, pady=2,
+            )
+            jb.pack(side="left")
+            jb.bind("<Enter>", lambda _e, b=jb: b.config(fg=T["ACCENT"]))
+            jb.bind("<Leave>", lambda _e, b=jb: b.config(fg=SEC))
+
         kcard = tk.Frame(inner, bg=CARD, highlightbackground=BORDER, highlightthickness=1, padx=14, pady=10)
         kcard.pack(fill="x", padx=16, pady=(0, 8))
+        self._settings_cards["keys"] = kcard
         khdr = tk.Frame(kcard, bg=CARD)
         khdr.pack(fill="x", pady=(0, 6))
-        tk.Label(khdr, text="⌨ Teclas del Juego (Personalizables)", font=("Segoe UI", 9, "bold"), fg=TEXT, bg=CARD, anchor="w").pack(side="left")
+        tk.Label(khdr, text="Teclas del Juego", font=("Segoe UI", 9, "bold"), fg=TEXT, bg=CARD, anchor="w").pack(side="left")
 
         def _reset_keys():
             self.frenzy_key_var.set("space")
             self.fsr_key_var.set("2")
+            self.channel_key_var.set("|")
             self.town_key_var.set("1")
             self.world_map_key_var.set("w")
             self.familiar_key_var.set("f7")
             self.familiar_summon_key_var.set("f8")
             self.town_buff_f6_key_var.set("f6")
+            self.passive_skill_key_var.set("5")
             self.save_config()
-            self.set_status("⌨ Teclas restauradas (space, 2, 1, w, f7, f8, f6).", T["INFO_FG"])
+            self.set_status("⌨ Teclas restauradas (space, 2, |, 1, w, f7, f8, f6, 5).", T["INFO_FG"])
 
         w_rk, _ = self._make_btn(khdr, "Restaurar", _reset_keys, bg=T["BTN_BG"], fg=T["BTN_FG"], hover_bg=T["BTN_HOVER"], border=T["BTN_BD"], font=("Segoe UI", 7, "bold"), padx=8, pady=2)
         w_rk.pack(side="right")
 
-        krow = tk.Frame(kcard, bg=CARD)
-        krow.pack(fill="x")
-        for idx_k, (lbl_k, var_k) in enumerate((
+        def _render_key_row(parent_row, pairs, pady_top=0):
+            row_f = tk.Frame(parent_row, bg=CARD)
+            row_f.pack(fill="x", pady=(pady_top, 0))
+            for idx_k, (lbl_k, var_k) in enumerate(pairs):
+                cell = tk.Frame(row_f, bg=CARD)
+                cell.pack(side="left", fill="x", expand=True, padx=(0 if idx_k == 0 else 8, 0))
+                tk.Label(cell, text=lbl_k, font=("Segoe UI", 7, "bold"), fg=MUTED, bg=CARD, anchor="w").pack(fill="x")
+                tk.Entry(
+                    cell, textvariable=var_k, width=8,
+                    font=("Segoe UI", 8, "bold"), bg=INPUT_BG, fg=T["BLUE_PILL_FG"],
+                    insertbackground=TEXT, bd=0, relief="flat", justify="center",
+                    highlightbackground=INPUT_BD, highlightcolor=T["ACCENT"], highlightthickness=1,
+                ).pack(fill="x", pady=(2, 0), ipady=3)
+
+        _render_key_row(kcard, (
             ("Frenzy", self.frenzy_key_var),
             ("FSR", self.fsr_key_var),
+            ("Cambio CH", self.channel_key_var),
             ("Ciudad", self.town_key_var),
             ("Mapa", self.world_map_key_var),
+        ), pady_top=0)
+        _render_key_row(kcard, (
             ("Esencia Fam", self.familiar_key_var),
             ("Invocar Fam", self.familiar_summon_key_var),
             ("Buff Ciudad", self.town_buff_f6_key_var),
-        )):
-            cell = tk.Frame(krow, bg=CARD)
-            cell.pack(side="left", fill="x", expand=True, padx=(0 if idx_k == 0 else 6, 0))
-            tk.Label(cell, text=lbl_k, font=("Segoe UI", 7), fg=MUTED, bg=CARD, anchor="w").pack(fill="x")
-            tk.Entry(
-                cell, textvariable=var_k, width=8,
-                font=("Segoe UI", 8, "bold"), bg=INPUT_BG, fg=T["BLUE_PILL_FG"],
-                insertbackground=TEXT, bd=0, relief="flat", justify="center",
-                highlightbackground=INPUT_BD, highlightcolor=T["ACCENT"], highlightthickness=1,
-            ).pack(fill="x", pady=(2, 0), ipady=2)
+            ("Pasiva", self.passive_skill_key_var),
+        ), pady_top=8)
 
         tk.Label(
             kcard,
-            text="Ej: space, 1, 2, w, f7 · Cambio CH se configura en la pestaña En Vivo.",
+            text="Personaliza cada tecla según tu configuración dentro del juego.",
             font=("Segoe UI", 7), fg=MUTED, bg=CARD, anchor="w",
-        ).pack(fill="x", pady=(6, 0))
+        ).pack(fill="x", pady=(7, 0))
+
+        # --- Tarjeta Conexión Web y Calibración ---
+        ccard = tk.Frame(inner, bg=CARD, highlightbackground=BORDER, highlightthickness=1, padx=14, pady=12)
+        ccard.pack(fill="x", padx=16, pady=(0, 8))
+        self._settings_cards["calib"] = ccard
+        tk.Label(ccard, text="Conexión Web y Calibración", font=("Segoe UI", 9, "bold"), fg=TEXT, bg=CARD, anchor="w").pack(fill="x", pady=(0, 2))
+        tk.Label(ccard, text="Calibra el juego automáticamente o copia el script para conectar inaribot.io.", font=("Segoe UI", 7), fg=MUTED, bg=CARD, anchor="w").pack(fill="x", pady=(0, 8))
+
+        c_row1 = tk.Frame(ccard, bg=CARD)
+        c_row1.pack(fill="x", pady=(0, 8))
+        w_ad, btn_ad = self._make_btn(
+            c_row1, "Auto-Detectar", self.auto_calibrate_game_and_channels,
+            bg=T["BLUE_BG"], fg=T["BLUE_FG"], hover_bg=T["BLUE_HOVER"], border=T["BLUE_BD"],
+            font=("Segoe UI", 8, "bold"), padx=12, pady=4,
+        )
+        w_ad.pack(side="left")
+        self._bind_tooltip(btn_ad, "Detectar automáticamente el área de juego, buscador y canales")
+        w_sc, btn_sc = self._make_btn(
+            c_row1, "Copiar Script", self.copy_userscript_to_clipboard,
+            bg=T["INDIGO_BTN_BG"], fg=T["INDIGO_BTN_FG"], hover_bg=T["INDIGO_BTN_HOVER"], border=T["INDIGO_BTN_BD"],
+            font=("Segoe UI", 8, "bold"), padx=12, pady=4,
+        )
+        w_sc.pack(side="left", padx=(8, 0))
+        self._bind_tooltip(btn_sc, "Copiar el script Tampermonkey v5.6 para pegarlo en el navegador")
+
+        c_row2 = tk.Frame(ccard, bg=CARD)
+        c_row2.pack(fill="x", pady=(0, 6))
+        tk.Label(c_row2, text="Calibración manual:", font=("Segoe UI", 8), fg=SEC, bg=CARD).pack(side="left", padx=(0, 8))
+        for m_lbl, m_cmd in (
+            ("Web", self.start_board_calibration),
+            ("Juego", self.start_game_calibration),
+            ("Canales", self.start_channel_calibration),
+        ):
+            mw, _ = self._make_btn(
+                c_row2, m_lbl, m_cmd,
+                bg=T["BTN_BG"], fg=T["BTN_FG"], hover_bg=T["BTN_HOVER"], border=T["BTN_BD"],
+                font=("Segoe UI", 7, "bold"), padx=10, pady=3,
+            )
+            mw.pack(side="left", padx=(0, 6))
+
+        tk.Checkbutton(
+            ccard, text="Subir al inicio de la tabla antes de escanear", variable=self.scroll_top_var,
+            bg=CARD, fg=SEC, selectcolor=T["CHECK_SELECT"],
+            activebackground=CARD, activeforeground=TEXT,
+            font=("Segoe UI", 8), cursor="hand2", bd=0, highlightthickness=0, anchor="w",
+        ).pack(fill="x", pady=(2, 0))
+
+        # --- Tarjeta Recorrido, Familiars y Pasiva ---
+        pcard = tk.Frame(inner, bg=CARD, highlightbackground=BORDER, highlightthickness=1, padx=14, pady=12)
+        pcard.pack(fill="x", padx=16, pady=(0, 8))
+        self._settings_cards["route"] = pcard
+        tk.Label(pcard, text="Recorrido, Familiars y Pasiva", font=("Segoe UI", 9, "bold"), fg=TEXT, bg=CARD, anchor="w").pack(fill="x", pady=(0, 6))
+
+        pf_row = tk.Frame(pcard, bg=CARD)
+        pf_row.pack(fill="x", pady=(0, 6))
+        tk.Checkbutton(
+            pf_row, text="Familiars cada", variable=self.auto_familiar_var,
+            bg=CARD, fg=SEC, selectcolor=T["CHECK_SELECT"],
+            activebackground=CARD, activeforeground=TEXT,
+            font=("Segoe UI", 8), cursor="hand2", bd=0, highlightthickness=0,
+        ).pack(side="left")
+        tk.Entry(
+            pf_row, textvariable=self.familiar_interval_var, width=4,
+            font=("Segoe UI", 8, "bold"), bg=INPUT_BG, fg=TEXT,
+            insertbackground=TEXT, bd=0, relief="flat", justify="center",
+            highlightbackground=INPUT_BD, highlightcolor=T["VIOLET_FG"], highlightthickness=1,
+        ).pack(side="left", padx=5, ipady=2)
+        tk.Label(pf_row, text="min", font=("Segoe UI", 8), fg=MUTED, bg=CARD).pack(side="left")
+
+        tk.Checkbutton(
+            pf_row, text="Activar skill pasiva al iniciar / reconectar", variable=self.auto_passive_skill_var,
+            bg=CARD, fg=SEC, selectcolor=T["CHECK_SELECT"],
+            activebackground=CARD, activeforeground=TEXT,
+            font=("Segoe UI", 8), cursor="hand2", bd=0, highlightthickness=0,
+        ).pack(side="right")
+
+        pgrid = tk.Frame(pcard, bg=CARD)
+        pgrid.pack(fill="x")
+        pgrid.columnconfigure(0, weight=1)
+        pgrid.columnconfigure(1, weight=1)
+        for idx_p, (txt_p, var_p) in enumerate((
+            ("Volver a ciudad al terminar", self.return_town_key1_var),
+            ("Alarmas sonoras", self.sound_alarms_var),
+            ("Verificar todos los canales", self.verify_channel_var),
+            ("Bloquear mouse al cambiar CH", self.lock_mouse_on_cc_var),
+        )):
+            rp, cp = divmod(idx_p, 2)
+            tk.Checkbutton(
+                pgrid, text=txt_p, variable=var_p,
+                bg=CARD, fg=SEC, selectcolor=T["CHECK_SELECT"],
+                activebackground=CARD, activeforeground=TEXT,
+                font=("Segoe UI", 8), cursor="hand2", bd=0, highlightthickness=0, anchor="w",
+            ).grid(row=rp, column=cp, sticky="w", padx=(0, 12), pady=1)
 
         gcard = tk.Frame(inner, bg=CARD, highlightbackground=BORDER, highlightthickness=1, padx=14, pady=12)
         gcard.pack(fill="x", padx=16, pady=(0, 8))
-        tk.Label(gcard, text="🛡 Guardián 24/7 y Recuperación Automática", font=("Segoe UI", 9, "bold"), fg=TEXT, bg=CARD, anchor="w").pack(fill="x", pady=(0, 6))
+        self._settings_cards["guardian"] = gcard
+        tk.Label(gcard, text="Guardián y Recuperación", font=("Segoe UI", 9, "bold"), fg=TEXT, bg=CARD, anchor="w").pack(fill="x", pady=(0, 6))
 
         for txt, var in (
-            ("Activar Guardián Anti-DC / Pantalla congelada (>35s)", self.guardian_enabled_var),
-            ("Reanudar automáticamente cuando el juego vuelva a verse (NO_GAME)", self.guardian_auto_resume_var),
-            ("Pausar y alertar si aparece popup inesperado / anti-bot", self.guardian_pause_popup_var),
-            ("Confirmar Frenzy (Espacio) visualmente y recastear si falla", self.confirm_frenzy_var),
-            ("Salto anti-combate (Alt) si falla el cambio de canal", self.combat_jump_cc_var),
-            ("Pausar ronda automáticamente si SOS web está activo", self.pause_on_sos_var),
-            ("Activar Buff Ciudad (F6) al llegar a ciudad si no está activo", self.auto_town_buff_f6_var),
+            ("Protección anti-desconexión y pantalla congelada", self.guardian_enabled_var),
+            ("Reanudar automáticamente al detectar el juego", self.guardian_auto_resume_var),
+            ("Pausar y alertar ante ventanas inesperadas", self.guardian_pause_popup_var),
+            ("Confirmar casteo de Frenzy y recastear si falla", self.confirm_frenzy_var),
+            ("Salto anti-combate al cambiar de canal", self.combat_jump_cc_var),
+            ("Pausar automáticamente si hay SOS activo", self.pause_on_sos_var),
+            ("Activar Buff de Ciudad al regresar", self.auto_town_buff_f6_var),
         ):
             tk.Checkbutton(
                 gcard, text=txt, variable=var,
@@ -4244,20 +5053,21 @@ class MapleCastLiveBoardApp:
 
         buff_row = tk.Frame(gcard, bg=CARD)
         buff_row.pack(fill="x", pady=(8, 0))
-        tk.Label(buff_row, text="Tecla buff defensivo en mapas con Sacred Power:", font=("Segoe UI", 8), fg=MUTED, bg=CARD).pack(side="left")
+        tk.Label(buff_row, text="Buff defensivo (Sacred Power):", font=("Segoe UI", 8), fg=MUTED, bg=CARD).pack(side="left")
         tk.Entry(
             buff_row, textvariable=self.defensive_buff_key_var, width=6,
             font=("Segoe UI", 8, "bold"), bg=INPUT_BG, fg=T["BLUE_PILL_FG"],
             insertbackground=TEXT, bd=0, relief="flat", justify="center",
             highlightbackground=INPUT_BD, highlightcolor=T["ACCENT"], highlightthickness=1,
         ).pack(side="left", padx=(8, 6), ipady=2)
-        tk.Label(buff_row, text="(ej. 3, f4 o vacío)", font=("Segoe UI", 7), fg=MUTED, bg=CARD).pack(side="left")
+        tk.Label(buff_row, text="(opcional)", font=("Segoe UI", 7), fg=MUTED, bg=CARD).pack(side="left")
 
         dcard = tk.Frame(inner, bg=CARD, highlightbackground=BORDER, highlightthickness=1, padx=14, pady=12)
         dcard.pack(fill="x", padx=16, pady=(0, 8))
-        tk.Label(dcard, text="🔔 Discord (Alertas con Foto y Control Remoto)", font=("Segoe UI", 9, "bold"), fg=TEXT, bg=CARD, anchor="w").pack(fill="x", pady=(0, 6))
+        self._settings_cards["discord"] = dcard
+        tk.Label(dcard, text="Discord", font=("Segoe UI", 9, "bold"), fg=TEXT, bg=CARD, anchor="w").pack(fill="x", pady=(0, 6))
 
-        tk.Label(dcard, text="Webhook URL (recomendado — alertas instantáneas con captura):", font=("Segoe UI", 8), fg=MUTED, bg=CARD, anchor="w").pack(fill="x")
+        tk.Label(dcard, text="Webhook URL:", font=("Segoe UI", 8), fg=MUTED, bg=CARD, anchor="w").pack(fill="x")
         tk.Entry(
             dcard, textvariable=self.discord_webhook_var,
             font=("Segoe UI", 8), bg=INPUT_BG, fg=TEXT,
@@ -4269,7 +5079,7 @@ class MapleCastLiveBoardApp:
         bot_row.pack(fill="x", pady=(0, 6))
         bot_left = tk.Frame(bot_row, bg=CARD)
         bot_left.pack(side="left", fill="x", expand=True, padx=(0, 6))
-        tk.Label(bot_left, text="Bot Token (opcional: !estado, !foto, !pausar):", font=("Segoe UI", 7), fg=MUTED, bg=CARD, anchor="w").pack(fill="x")
+        tk.Label(bot_left, text="Bot Token (opcional):", font=("Segoe UI", 7), fg=MUTED, bg=CARD, anchor="w").pack(fill="x")
         tk.Entry(
             bot_left, textvariable=self.discord_bot_token_var, show="•",
             font=("Segoe UI", 8), bg=INPUT_BG, fg=TEXT,
@@ -4307,7 +5117,7 @@ class MapleCastLiveBoardApp:
         d_btns.pack(fill="x")
         w_sv, _ = self._make_btn(d_btns, "Guardar", lambda: (self.save_config(), self.set_status("✅ Seguridad y Discord guardados.", T["OK_FG"])), bg=T["EMERALD_BG"], fg=T["EMERALD_FG"], hover_bg=T["TEAL_BTN_HOVER"], border=T["EMERALD_BD"], font=("Segoe UI", 8, "bold"), padx=12, pady=4)
         w_sv.pack(side="left")
-        w_ts, _ = self._make_btn(d_btns, "Probar Discord (con foto)", self.test_discord_connection, bg=T["INDIGO_BTN_BG"], fg=T["INDIGO_BTN_FG"], hover_bg=T["INDIGO_BTN_HOVER"], border=T["INDIGO_BTN_BD"], font=("Segoe UI", 8, "bold"), padx=12, pady=4)
+        w_ts, _ = self._make_btn(d_btns, "Probar Discord", self.test_discord_connection, bg=T["INDIGO_BTN_BG"], fg=T["INDIGO_BTN_FG"], hover_bg=T["INDIGO_BTN_HOVER"], border=T["INDIGO_BTN_BD"], font=("Segoe UI", 8, "bold"), padx=12, pady=4)
         w_ts.pack(side="left", padx=(8, 0))
 
         self.discord_status_lbl = tk.Label(
@@ -4320,10 +5130,11 @@ class MapleCastLiveBoardApp:
         # --- Tarjeta Agente IA Supervisor (Multi-Proveedor + Autocalibración Híbrida) ---
         aicard = tk.Frame(inner, bg=CARD, highlightbackground=BORDER, highlightthickness=1, padx=14, pady=12)
         aicard.pack(fill="x", padx=16, pady=(0, 8))
-        tk.Label(aicard, text="🤖 Agente IA Supervisor (Multi-Proveedor)", font=("Segoe UI", 9, "bold"), fg=TEXT, bg=CARD, anchor="w").pack(fill="x", pady=(0, 4))
+        self._settings_cards["ai"] = aicard
+        tk.Label(aicard, text="Agente IA Supervisor", font=("Segoe UI", 9, "bold"), fg=TEXT, bg=CARD, anchor="w").pack(fill="x", pady=(0, 4))
 
         tk.Checkbutton(
-            aicard, text="Activar Agente IA Supervisor (autocalibración y respaldo visual)",
+            aicard, text="Activar supervisor IA",
             variable=self.ai_enabled_var,
             bg=CARD, fg=SEC, selectcolor=T["CHECK_SELECT"],
             activebackground=CARD, activeforeground=TEXT,
@@ -4378,7 +5189,7 @@ class MapleCastLiveBoardApp:
             highlightbackground=INPUT_BD, highlightcolor=T["ACCENT"], highlightthickness=1,
         ).pack(fill="x", pady=(2, 0), ipady=3)
 
-        tk.Label(aicard, text="API Key (no necesaria en Ollama / LM Studio local):", font=("Segoe UI", 7), fg=MUTED, bg=CARD, anchor="w").pack(fill="x")
+        tk.Label(aicard, text="API Key:", font=("Segoe UI", 7), fg=MUTED, bg=CARD, anchor="w").pack(fill="x")
         ai_key_row = tk.Frame(aicard, bg=CARD)
         ai_key_row.pack(fill="x", pady=(2, 6))
         self._ai_key_visible = False
@@ -4403,7 +5214,7 @@ class MapleCastLiveBoardApp:
         w_eye.pack(side="left", padx=(6, 0))
 
         tk.Checkbutton(
-            aicard, text="Autocalibrar juego automáticamente al abrir la app (IA + CV)",
+            aicard, text="Autocalibrar al iniciar",
             variable=self.ai_autocalib_on_start_var,
             bg=CARD, fg=SEC, selectcolor=T["CHECK_SELECT"],
             activebackground=CARD, activeforeground=TEXT,
@@ -4426,7 +5237,7 @@ class MapleCastLiveBoardApp:
         )
         w_aits.pack(side="left", padx=(6, 0))
         w_aica, _ = self._make_btn(
-            ai_btns, "🎯 Autocalibrar juego (IA + CV)",
+            ai_btns, "Autocalibrar ahora",
             lambda: self.auto_calibrate_game_and_channels(use_ai_assist=True),
             bg=T["BLUE_BG"], fg=T["BLUE_FG"], hover_bg=T["BLUE_HOVER"], border=T["BLUE_BD"],
             font=("Segoe UI", 8, "bold"), padx=10, pady=4,
@@ -4443,10 +5254,11 @@ class MapleCastLiveBoardApp:
         # --- Tarjeta Agente de Voz Bidireccional (Telegram & Discord) ---
         vcard = tk.Frame(inner, bg=CARD, highlightbackground=BORDER, highlightthickness=1, padx=14, pady=12)
         vcard.pack(fill="x", padx=16, pady=(0, 8))
-        tk.Label(vcard, text="🎙️ Agente de Voz (Telegram & Discord)", font=("Segoe UI", 9, "bold"), fg=TEXT, bg=CARD, anchor="w").pack(fill="x", pady=(0, 4))
+        self._settings_cards["voice"] = vcard
+        tk.Label(vcard, text="Agente de Voz", font=("Segoe UI", 9, "bold"), fg=TEXT, bg=CARD, anchor="w").pack(fill="x", pady=(0, 4))
 
         tk.Checkbutton(
-            vcard, text="Activar agente de voz bidireccional (alertas habladas y órdenes por audio)",
+            vcard, text="Activar alertas y comandos por voz",
             variable=self.voice_enabled_var,
             bg=CARD, fg=SEC, selectcolor=T["CHECK_SELECT"],
             activebackground=CARD, activeforeground=TEXT,
@@ -4479,7 +5291,7 @@ class MapleCastLiveBoardApp:
         sc.pack(fill="x", pady=(2, 0))
         sc.bind("<<ComboboxSelected>>", lambda _e: self.voice_stt_provider_var.set(self._stt_lbl_to_key.get(self._stt_prov_lbl_var.get(), "auto")))
 
-        tk.Label(vcard, text="STT API Key (opcional si ya configuraste IA con Groq / Gemini / OpenAI):", font=("Segoe UI", 7), fg=MUTED, bg=CARD, anchor="w").pack(fill="x")
+        tk.Label(vcard, text="STT API Key (opcional):", font=("Segoe UI", 7), fg=MUTED, bg=CARD, anchor="w").pack(fill="x")
         tk.Entry(
             vcard, textvariable=self.voice_stt_api_key_var, show="•",
             font=("Segoe UI", 8), bg=INPUT_BG, fg=TEXT,
@@ -4534,14 +5346,14 @@ class MapleCastLiveBoardApp:
         )
         w_vsv.pack(side="left")
         w_vts, _ = self._make_btn(
-            v_btns, "🔊 Probar voz", self.test_voice_synthesis_now,
+            v_btns, "Probar voz", self.test_voice_synthesis_now,
             bg=T["INDIGO_BTN_BG"], fg=T["INDIGO_BTN_FG"], hover_bg=T["INDIGO_BTN_HOVER"], border=T["INDIGO_BTN_BD"],
             font=("Segoe UI", 8, "bold"), padx=10, pady=4,
         )
         w_vts.pack(side="left", padx=(6, 0))
         w_vst, _ = self._make_btn(
-            v_btns, "📢 Enviar estado por voz",
-            lambda: self._send_voice_alert_async(self._discord_cmd_status(), title="📢 Estado MapleCast (Voz)"),
+            v_btns, "Enviar estado",
+            lambda: self._send_voice_alert_async(self._discord_cmd_status(), title="📢 Estado Soni3Laws (Voz)"),
             bg=T["BLUE_BG"], fg=T["BLUE_FG"], hover_bg=T["BLUE_HOVER"], border=T["BLUE_BD"],
             font=("Segoe UI", 8, "bold"), padx=10, pady=4,
         )
@@ -4555,7 +5367,8 @@ class MapleCastLiveBoardApp:
 
         lcard = tk.Frame(inner, bg=CARD, highlightbackground=BORDER, highlightthickness=1, padx=14, pady=12)
         lcard.pack(fill="x", padx=16, pady=(0, 10))
-        tk.Label(lcard, text="🔑 Licencia & Soporte Técnico", font=("Segoe UI", 9, "bold"), fg=TEXT, bg=CARD, anchor="w").pack(fill="x", pady=(0, 6))
+        self._settings_cards["license"] = lcard
+        tk.Label(lcard, text="Licencia y Soporte", font=("Segoe UI", 9, "bold"), fg=TEXT, bg=CARD, anchor="w").pack(fill="x", pady=(0, 6))
 
         cur_hwid = license_manager.get_machine_hwid() if license_manager is not None else "N/D"
         self.license_status_lbl = tk.Label(
@@ -4579,9 +5392,9 @@ class MapleCastLiveBoardApp:
 
         w_ch, _ = self._make_btn(l_btns, "Copiar HWID", _copy_hwid_btn, bg=T["BTN_BG"], fg=T["BTN_FG"], hover_bg=T["BTN_HOVER"], border=T["BTN_BD"], font=("Segoe UI", 8, "bold"), padx=10, pady=4)
         w_ch.pack(side="left")
-        w_ac, _ = self._make_btn(l_btns, "Activar / Cambiar licencia", self.open_license_dialog, bg=T["BLUE_BG"], fg=T["BLUE_FG"], hover_bg=T["BLUE_HOVER"], border=T["BLUE_BD"], font=("Segoe UI", 8, "bold"), padx=10, pady=4)
+        w_ac, _ = self._make_btn(l_btns, "Activar licencia", self.open_license_dialog, bg=T["BLUE_BG"], fg=T["BLUE_FG"], hover_bg=T["BLUE_HOVER"], border=T["BLUE_BD"], font=("Segoe UI", 8, "bold"), padx=10, pady=4)
         w_ac.pack(side="left", padx=(8, 0))
-        w_sp, _ = self._make_btn(l_btns, "📦 Exportar soporte (.zip)", self.export_support_zip_dialog, bg=T["TEAL_BTN_BG"], fg=T["TEAL_BTN_FG"], hover_bg=T["TEAL_BTN_HOVER"], border=T["TEAL_BTN_BD"], font=("Segoe UI", 8, "bold"), padx=10, pady=4)
+        w_sp, _ = self._make_btn(l_btns, "Exportar soporte", self.export_support_zip_dialog, bg=T["TEAL_BTN_BG"], fg=T["TEAL_BTN_FG"], hover_bg=T["TEAL_BTN_HOVER"], border=T["TEAL_BTN_BD"], font=("Segoe UI", 8, "bold"), padx=10, pady=4)
         w_sp.pack(side="right")
 
     def _sync_ai_supervisor_config(self):
@@ -5470,7 +6283,7 @@ class MapleCastLiveBoardApp:
     def update_memory_badge(self):
         cur_ch = getattr(self, "current_channel", None)
         ch_txt = f"CH. {cur_ch}" if cur_ch is not None else "Sin detectar"
-        map_txt = getattr(self, "current_map_label", None) or "Desconocido"
+        map_txt = getattr(self, "current_map_label", None) or "Ubicación: Sin detectar"
         brain = getattr(self, "_map_brain", None)
         learned = brain.count() if hasattr(brain, "count") else 0
         rmem = getattr(self, "_route_memory", None)
@@ -5481,7 +6294,10 @@ class MapleCastLiveBoardApp:
         if learned > 0:
             mem_parts.append(f"🧠{learned}")
         brain_txt = f"  ·  {' '.join(mem_parts)}" if mem_parts else ""
-        txt = f"📍 {map_txt}  ·  {ch_txt}{brain_txt}"
+        if cur_ch is None and not getattr(self, "current_map_label", None):
+            txt = f"📍 Ubicación: Sin detectar{brain_txt}"
+        else:
+            txt = f"📍 {map_txt}  ·  {ch_txt}{brain_txt}"
         self._safe_ui(lambda t=txt: self.memory_lbl.config(text=t) if hasattr(self, "memory_lbl") else None)
 
     def copy_userscript_to_clipboard(self):
@@ -5489,20 +6305,93 @@ class MapleCastLiveBoardApp:
             with open(USERSCRIPT_PATH, "r", encoding="utf-8") as f:
                 code = f.read()
             self._copy_to_clipboard(code)
-            self.set_status("✅ Script Tampermonkey v5.5 (multi-cuenta estricta + <Main Process 1> + FSR) copiado. Pégalo en Tampermonkey.", "#69F0AE")
+            self.set_status("✅ Script Tampermonkey v5.6 (long-poll instantáneo + multi-cuenta + <Main Process 1> + FSR) copiado. Pégalo en Tampermonkey.", "#69F0AE")
         except Exception as e:
             self.set_status(f"Error copiando script: {e}", "#F8312F")
 
+    def _get_effective_fsr_state(self):
+        """Devuelve (estado, fuente): ('ON_CD'|'READY'|'UNKNOWN', 'game'|'web'|'none').
+        La lectura en juego (CV / cast reciente) tiene prioridad sobre 'FSR Available' de la web.
+        """
+        now = time.time()
+        last_cast = float(getattr(self, "_last_fsr_cast_ts", 0.0) or 0.0)
+        if last_cast > 0.0 and (now - last_cast) < 30.0:
+            return ("ON_CD", "game")
+        cv_st = str(getattr(self, "_fsr_cv_state", "UNKNOWN") or "UNKNOWN")
+        cv_at = float(getattr(self, "_fsr_cv_checked_at", 0.0) or 0.0)
+        if cv_st == "ON_CD" and cv_at > 0.0 and (now - cv_at) <= 180.0:
+            return ("ON_CD", "game")
+        if cv_st == "READY" and cv_at > 0.0 and (now - cv_at) <= 90.0:
+            return ("READY", "game")
+        wstat = str(getattr(self, "_worker_fsr_status", "") or "").lower()
+        if wstat:
+            if "cd" in wstat or re.search(r"\d", wstat):
+                return ("ON_CD", "web")
+            if "available" in wstat:
+                return ("READY", "web")
+        return ("UNKNOWN", "none")
+
+    def _sync_fsr_ui_texts(self):
+        """Sincroniza el texto/color del pill FSR respetando prioridad del estado real en juego."""
+        eff_state, eff_src = self._get_effective_fsr_state()
+        wstat = str(getattr(self, "_worker_fsr_status", "") or "")
+        reqs = list(getattr(self, "_active_fsr_requests", None) or ())
+        if eff_state == "ON_CD":
+            if eff_src == "web" and wstat and ("cd" in wstat.lower() or re.search(r"\d", wstat)):
+                self._last_fsr_pill_text = f"⏳ {wstat[:18]}"
+            else:
+                self._last_fsr_pill_text = "⏳ FSR: en CD"
+            self._last_fsr_pill_fg = "#FB923C"
+        elif eff_state == "READY":
+            self._last_fsr_pill_text = "🔥 FSR: Listo"
+            self._last_fsr_pill_fg = "#34D399"
+        elif reqs:
+            self._last_fsr_pill_text = f"🔥 FSR: {len(reqs)} req."
+            self._last_fsr_pill_fg = "#FB923C"
+        else:
+            self._last_fsr_pill_text = "FSR: --"
+            self._last_fsr_pill_fg = "#94A0B2"
+
+    def _record_fsr_cv_state(self, state, info=None):
+        """Registra el estado CV verificado en juego (nunca degrada a ON_CD por simple oclusión)."""
+        if state == "READY":
+            self._fsr_cv_state = "READY"
+        elif state == "ON_CD":
+            is_explicit = isinstance(info, dict) and (
+                bool(info.get("on_cd")) or info.get("reason") == "recent_local_cast"
+            )
+            if not is_explicit:
+                return
+            self._fsr_cv_state = "ON_CD"
+        else:
+            return
+        self._fsr_cv_checked_at = time.time()
+        self._fsr_cv_info = info
+        self._sync_fsr_ui_texts()
+        self._safe_ui(self._refresh_fsr_banner_ui)
+        self._safe_ui(self._update_live_pills_ui)
+
     def _format_fsr_banner(self, requests, worker_status=""):
         T = getattr(self, "_ui_colors", UI_THEMES["dark"])
+        eff_state, eff_src = self._get_effective_fsr_state()
         if not requests:
-            suffix = f" · {worker_status}" if worker_status else ""
-            return (f"🔥 FSR: Sin solicitudes activas{suffix}", T["MUTED"], ("Segoe UI", 8))
+            if eff_state == "ON_CD":
+                if eff_src == "game":
+                    return ("⏳ FSR: En cooldown (juego)", T["AMBER_FG"], ("Segoe UI", 8, "bold"))
+                suffix = f" · {worker_status}" if worker_status else " · En CD"
+                return (f"⏳ FSR: Sin solicitudes{suffix}", T["AMBER_FG"], ("Segoe UI", 8, "bold"))
+            if eff_state == "READY":
+                suffix = " · Disponible (juego)" if eff_src == "game" else (f" · {worker_status}" if worker_status else "")
+                return (f"🔥 FSR: Sin solicitudes activas{suffix}", T["MUTED"], ("Segoe UI", 8))
+            return ("🔥 FSR: Sin solicitudes activas", T["MUTED"], ("Segoe UI", 8))
         first = requests[0]
         chs = first.get("channels") or []
         ch_part = f" · Ch {', '.join(str(c) for c in chs)}" if chs else ""
         req_part = f" ({first['requester']})" if first.get("requester") else ""
         extra = f"  (+{len(requests) - 1} más)" if len(requests) > 1 else ""
+        if eff_state == "ON_CD":
+            txt = f"⏳ FSR EN CD · ({len(requests)}): {first['map']}{ch_part}{req_part}{extra}"
+            return (txt, T["AMBER_FG"], ("Segoe UI", 8, "bold"))
         prefix = "" if getattr(self, "_fsr_icon_20", None) is not None else "🔥 "
         txt = f"{prefix}FSR DETECTADO ({len(requests)}): {first['map']}{ch_part}{req_part}{extra}"
         return (txt, T["FSR_FG"], ("Segoe UI", 8, "bold"))
@@ -5582,17 +6471,7 @@ class MapleCastLiveBoardApp:
                 metrics.record_complaint(rk, red_label_by_key.get(rk, rk))
         self._active_red_watch_targets = cur_red_targets
 
-        if worker_status:
-            wl = worker_status.lower()
-            if "available" in wl and "cd" not in wl and not re.search(r"\d", wl):
-                self._last_fsr_pill_text = "🔥 FSR: Listo"
-                self._last_fsr_pill_fg = "#34D399"
-            elif "cd" in wl or re.search(r"\d", wl):
-                self._last_fsr_pill_text = f"⏳ {worker_status[:18]}"
-                self._last_fsr_pill_fg = "#FB923C"
-        elif requests:
-            self._last_fsr_pill_text = f"🔥 FSR: {len(requests)} req."
-            self._last_fsr_pill_fg = "#FB923C"
+        self._sync_fsr_ui_texts()
 
         current_keys = set()
         fsr_by_key = {}
@@ -5834,7 +6713,29 @@ class MapleCastLiveBoardApp:
                 if self.path.startswith("/api/health"):
                     self._send_json(200, {"ok": True, "app": "MapleCastLiveBoard"})
                 elif self.path.startswith("/api/live-board/commands"):
-                    self._send_json(200, {"ok": True, "commands": app_ref._peek_bridge_commands()})
+                    try:
+                        qs = parse_qs(urlparse(self.path).query)
+                        wait_raw = (qs.get("wait") or ["0"])[0]
+                        wait_sec = max(0.0, min(25.0, float(wait_raw or 0.0)))
+                    except Exception:
+                        wait_sec = 0.0
+                    cmds = app_ref._peek_bridge_commands()
+                    if wait_sec > 0.0 and not cmds:
+                        deadline = time.monotonic() + wait_sec
+                        evt = getattr(app_ref, "_bridge_cmd_event", None)
+                        while not getattr(app_ref, "_bridge_closing", False):
+                            cmds = app_ref._peek_bridge_commands()
+                            if cmds:
+                                break
+                            rem = deadline - time.monotonic()
+                            if rem <= 0.0:
+                                break
+                            if evt is not None:
+                                evt.wait(timeout=min(1.0, rem))
+                            else:
+                                time.sleep(min(0.1, rem))
+                        cmds = app_ref._peek_bridge_commands()
+                    self._send_json(200, {"ok": True, "commands": cmds})
                 else:
                     self._send_json(404, {"ok": False})
 
@@ -5885,11 +6786,11 @@ class MapleCastLiveBoardApp:
                         if not app_ref.is_running:
                             app_ref.refresh_from_bridge_live(force=True)
                     elif sver < REQUIRED_USERSCRIPT_MIN_VER:
-                        bmsg = f"⚠️ Script {ver_lbl} antiguo ({wname}: {len(rows)}m · {total_ch}ch) — pulsa 'Script' (v5.5)"
+                        bmsg = f"⚠️ Script {ver_lbl} antiguo ({wname}: {len(rows)}m · {total_ch}ch) — pulsa 'Script' (v5.6)"
                         app_ref._safe_ui(lambda m=bmsg: app_ref.bridge_lbl.config(text=m, fg="#FBBF24") if hasattr(app_ref, "bridge_lbl") else None)
                         if not getattr(app_ref, "_warned_old_userscript", False):
                             app_ref._warned_old_userscript = True
-                            app_ref.log_event(f"⚠️ Tampermonkey {ver_lbl} detectado — actualiza con el botón 'Script' (v5.5) para multi-cuenta estricta, <Main Process 1> y ✓ +FSR.")
+                            app_ref.log_event(f"⚠️ Tampermonkey {ver_lbl} detectado — actualiza con el botón 'Script' (v5.6) para confirmación instantánea ✓ +FSR, multi-cuenta estricta y <Main Process 1>.")
                     elif not rows:
                         p_lbl = "pausado" if chosen_obj.get("paused") else "en espera"
                         bmsg = f"🟢 Web Bridge {ver_lbl}: {wname} (0 mapas · {p_lbl})"
@@ -5909,7 +6810,8 @@ class MapleCastLiveBoardApp:
                     self._send_json(400, {"ok": False, "error": str(ex)})
 
         try:
-            srv = HTTPServer(("127.0.0.1", LIVE_BRIDGE_PORT), LiveBridgeHandler)
+            srv = ThreadingHTTPServer(("127.0.0.1", LIVE_BRIDGE_PORT), LiveBridgeHandler)
+            srv.daemon_threads = True
             self._bridge_server = srv
             threading.Thread(target=srv.serve_forever, daemon=True).start()
         except OSError:
@@ -6098,6 +7000,7 @@ class MapleCastLiveBoardApp:
         self._ensure_priority_watch_state()
         active_map_keys = set()
         active_chs_by_map = {}
+        active_order_by_map = {}
         active_pairs = set()
         for r in active_rows:
             if not isinstance(r, dict):
@@ -6106,13 +7009,23 @@ class MapleCastLiveBoardApp:
             if not mk:
                 continue
             active_map_keys.add(mk)
-            chs = {int(c) for c in (r.get("channels") or ())}
+            raw_chs = [int(c) for c in (r.get("channels") or ())]
+            chs = set(raw_chs)
             active_chs_by_map[mk] = chs
+            active_order_by_map[mk] = raw_chs
             for c in chs:
                 active_pairs.add((mk, c))
 
         prev_chs_by_map = getattr(self, "_last_bridge_chs_by_map", None) or {}
         changed = False
+        watch_changed = False
+        removed_map_keys = set(prev_chs_by_map.keys()) - active_map_keys
+        removed_chs_by_map = {}
+        for mk, prev_chs in prev_chs_by_map.items():
+            if mk in active_chs_by_map:
+                gone = set(prev_chs or ()) - active_chs_by_map[mk]
+                if gone:
+                    removed_chs_by_map.setdefault(mk, set()).update(gone)
 
         for key_t in list(self._priority_watch_channels.keys()):
             mk, ch_i = key_t
@@ -6131,7 +7044,24 @@ class MapleCastLiveBoardApp:
                 self._priority_watch_channels.pop(key_t, None)
                 self._watch_armed_this_round.discard(key_t)
                 changed = True
-        if changed:
+                watch_changed = True
+        for key_t in list(self._active_red_watch_targets):
+            mk, ch_i = key_t
+            remove = False
+            if ch_i == 0:
+                if mk not in active_map_keys:
+                    remove = True
+                else:
+                    prev_chs = prev_chs_by_map.get(mk)
+                    if prev_chs and prev_chs.isdisjoint(active_chs_by_map.get(mk, set())):
+                        remove = True
+            else:
+                if (mk, ch_i) not in active_pairs:
+                    remove = True
+            if remove:
+                self._active_red_watch_targets.discard(key_t)
+                changed = True
+        if watch_changed:
             self._sync_priority_watch_keys()
 
         if hasattr(self, "_town_fsr_fail_until") and isinstance(self._town_fsr_fail_until, dict):
@@ -6153,33 +7083,80 @@ class MapleCastLiveBoardApp:
                 if mk not in active_map_keys:
                     self._active_deferred_keys.discard(mk)
                     changed = True
+            watch_sync_needed = False
             for ent in list(self.entries_by_key.values()):
                 if ent.key in active_chs_by_map:
                     live_chs = active_chs_by_map[ent.key]
                     old_failed = set(getattr(ent, "failed_channels", ()))
-                    gone_chs = ({int(c) for c in (ent.channels or ())} | set(ent.cast_channels) | old_failed) - live_chs
+                    old_complaint = {int(c) for c in (getattr(ent, "complaint_channels", None) or ())}
+                    gone_chs = (
+                        {int(c) for c in (ent.channels or ())}
+                        | set(ent.cast_channels)
+                        | old_failed
+                        | old_complaint
+                    ) - live_chs
                     if gone_chs:
+                        removed_chs_by_map.setdefault(ent.key, set()).update(gone_chs)
                         ent.cast_channels.difference_update(gone_chs)
                         if hasattr(ent, "failed_channels"):
                             ent.failed_channels.difference_update(gone_chs)
+                        if hasattr(ent, "complaint_channels") and ent.complaint_channels:
+                            ent.complaint_channels = [int(c) for c in ent.complaint_channels if int(c) in live_chs]
+                        if (
+                            not getattr(ent, "complaint_channels", None)
+                            and getattr(ent, "alert_red", False)
+                            and (ent.key, 0) not in self._active_red_watch_targets
+                            and not any((ent.key, int(c)) in self._active_red_watch_targets for c in live_chs)
+                        ):
+                            ent.alert_red = False
+                        if ent.key != cur_active:
+                            filtered_chs = [int(c) for c in (ent.channels or ()) if int(c) in live_chs]
+                            ent.channels = filtered_chs if filtered_chs else list(active_order_by_map.get(ent.key) or ())
+                        if old_failed and not getattr(ent, "failed_channels", None):
+                            if (ent.key, 0) not in self._active_red_watch_targets and (ent.key, 0) in self._priority_watch_channels:
+                                self._priority_watch_channels.pop((ent.key, 0), None)
+                                self._watch_armed_this_round.discard((ent.key, 0))
+                                watch_sync_needed = True
                         if "error" in (ent.status or "").lower() and not getattr(ent, "failed_channels", None):
                             ent.status = "Casteado" if (live_chs and all(c in ent.cast_channels for c in live_chs)) else "Pendiente"
-                            changed = True
-                elif ent.key != cur_active:
-                    had_stale = bool(
-                        ent.cast_channels
-                        or getattr(ent, "failed_channels", None)
-                        or "error" in (ent.status or "").lower()
-                        or ent.status == "Casteado"
-                    )
-                    if had_stale:
-                        ent.cast_channels.clear()
-                        if hasattr(ent, "failed_channels"):
-                            ent.failed_channels.clear()
-                        if "error" in (ent.status or "").lower() or ent.status == "Casteado":
-                            ent.status = "Pendiente"
-                            ent.timer_end = None
                         changed = True
+                else:
+                    removed_map_keys.add(ent.key)
+                    ent_changed = False
+                    if getattr(ent, "failed_channels", None):
+                        ent.failed_channels.clear()
+                        ent_changed = True
+                    if getattr(ent, "alert_red", False):
+                        ent.alert_red = False
+                        ent_changed = True
+                    if getattr(ent, "complaint_channels", None):
+                        ent.complaint_channels = []
+                        ent_changed = True
+                    if ent.key != cur_active:
+                        if ent.cast_channels:
+                            ent.cast_channels.clear()
+                            ent_changed = True
+                        if ent.timer_end is not None:
+                            ent.timer_end = None
+                            ent_changed = True
+                        if (
+                            "error" in (ent.status or "").lower()
+                            or ent.status in ("Casteado", "Próximo ciclo", "Proximo ciclo")
+                        ):
+                            ent.status = "Pendiente"
+                            ent_changed = True
+                    if ent_changed:
+                        changed = True
+            if watch_sync_needed:
+                self._sync_priority_watch_keys()
+
+        metrics = getattr(self, "_metrics", None)
+        if metrics is not None and hasattr(metrics, "clear_strict_channel_rules"):
+            for mk in removed_map_keys:
+                metrics.clear_strict_channel_rules(mk, None)
+            for mk, gone_chs in removed_chs_by_map.items():
+                if gone_chs and mk not in removed_map_keys:
+                    metrics.clear_strict_channel_rules(mk, gone_chs)
 
         self._last_bridge_chs_by_map = active_chs_by_map
         return changed
@@ -6311,7 +7288,7 @@ class MapleCastLiveBoardApp:
             if has_alert:
                 prefix += "⚠️"
             map_txt = f"{prefix} {ent.label}" if prefix else ent.label
-            status_disp = f"💀 {ent.status}" if is_error else ent.status
+            status_disp = ent.status
 
             def _fmt_ch(c):
                 is_f = c in fsr_chs
@@ -6379,6 +7356,9 @@ class MapleCastLiveBoardApp:
         if self._bridge_payload is not None and (now - self._bridge_ts) <= BRIDGE_STALE_SEC:
             if (now - self._last_live_merge_ts) >= LIVE_REFRESH_INTERVAL_SEC:
                 self.refresh_from_bridge_live(force=False)
+        # Sondeo periódico CV en segundo plano cada 12s para mostrar si FSR está Listo o en CD real en juego
+        if CV_VISION and vision_cv is not None and (now - float(getattr(self, "_fsr_probe_last_ts", 0.0) or 0.0)) >= 12.0:
+            self._probe_fsr_status_async()
         with self._entries_lock:
             snapshot = list(self.entries)
         if snapshot:
@@ -6421,8 +7401,16 @@ class MapleCastLiveBoardApp:
             if hasattr(self, "fsr_state_pill"):
                 active_fsr = list(getattr(self, "_active_fsr_requests", None) or ())
                 fsr_pill_img = getattr(self, "_fsr_icon_16", None)
+                eff_state, _eff_src = self._get_effective_fsr_state()
+                self._sync_fsr_ui_texts()
                 if active_fsr:
-                    if fsr_pill_img is not None:
+                    if eff_state == "ON_CD":
+                        self.fsr_state_pill.config(
+                            image="", compound="none",
+                            text=f"⏳ FSR CD ({len(active_fsr)} req.)",
+                            fg=T["AMBER_FG"], bg=T["AMBER_BG"], highlightbackground=T["AMBER_BD"],
+                        )
+                    elif fsr_pill_img is not None:
                         self.fsr_state_pill.config(
                             image=fsr_pill_img, compound="left",
                             text=f" FSR: {len(active_fsr)} req.",
@@ -6555,6 +7543,51 @@ class MapleCastLiveBoardApp:
         except Exception:
             pass
 
+    def _render_error_breakdown_chart(self, breakdown):
+        if not hasattr(self, "metrics_error_chart_canvas"):
+            return
+        T = getattr(self, "_ui_colors", UI_THEMES["dark"])
+        c = self.metrics_error_chart_canvas
+        try:
+            c.delete("all")
+            w = max(260, int(c.winfo_width() or 560))
+            h = max(72, int(c.winfo_height() or 96))
+            items = sorted(
+                (breakdown or {}).items(),
+                key=lambda kv: (-int(kv[1].get("count", 0)), kv[0]),
+            )[:5]
+            if not items:
+                c.create_text(w // 2, h // 2, text="Sin errores registrados en esta sesión", fill=T["OK_FG"], font=("Segoe UI", 8, "bold"))
+                return
+            max_c = max(1, max(int(v.get("count", 0)) for _, v in items))
+            bx0, bx1 = 122, w - 54
+            plot_h = h - 16
+            row_h = max(18, min(22, plot_h // max(1, len(items))))
+            y_cur = 8
+            for kind, info in items:
+                cnt = int(info.get("count", 0))
+                res = int(info.get("resolved", 0))
+                lbl = ERROR_KIND_LABELS.get(kind, kind)[:16]
+                c.create_text(10, y_cur + row_h // 2, text=lbl, fill=T["TEXT"], anchor="w", font=("Segoe UI", 7, "bold"))
+                c.create_rectangle(bx0, y_cur + 4, bx1, y_cur + row_h - 4, fill=T["TRACK_BG"], outline="")
+                tw = max(4, int((bx1 - bx0) * (cnt / float(max_c))))
+                c.create_rectangle(bx0, y_cur + 4, bx0 + tw, y_cur + row_h - 4, fill="#F59E0B", outline="")
+                if res > 0:
+                    rw = max(4, int((bx1 - bx0) * (min(cnt, res) / float(max_c))))
+                    c.create_rectangle(bx0, y_cur + 4, bx0 + rw, y_cur + row_h - 4, fill="#16A368", outline="")
+                c.create_text(bx1 + 8, y_cur + row_h // 2, text=f"{res}/{cnt}", fill=T["SEC"], anchor="w", font=("Segoe UI", 7, "bold"))
+                y_cur += row_h
+        except Exception:
+            pass
+
+    def _clear_learned_rules_ui(self):
+        metrics = getattr(self, "_metrics", None)
+        if metrics is None:
+            return
+        metrics.clear_learned_rules()
+        self._refresh_metrics_ui()
+        self.set_status("🧠 Reglas de auto-aprendizaje reiniciadas.", "#60A5FA")
+
     def _refresh_metrics_ui(self):
         metrics = getattr(self, "_metrics", None)
         if metrics is None or not hasattr(self, "_kpi_labels"):
@@ -6617,6 +7650,55 @@ class MapleCastLiveBoardApp:
                     self._problem_ch_lbl.config(text="✅ Sin fallos de canal registrados en esta sesión.", fg="#34D399")
             target_sec = parse_interval_seconds(getattr(self, "_interval_text_cache", "8:30"), default_sec=510.0)
             self._render_metrics_chart(snap.get("round_history", []), target_sec)
+            if hasattr(self, "_metrics_res_rate_lbl"):
+                rr = float(snap.get("resolution_rate_pct", 100.0))
+                self._metrics_res_rate_lbl.config(
+                    text=f"Resolución automática: {rr:.0f}%",
+                    fg=("#34D399" if rr >= 75.0 else ("#E8C476" if rr >= 40.0 else "#F87171")),
+                )
+            self._render_error_breakdown_chart(snap.get("error_breakdown", {}))
+            if hasattr(self, "metrics_rules_tree"):
+                rules = list(snap.get("learned_rules") or ())
+                if hasattr(self, "_metrics_rules_cnt_lbl"):
+                    self._metrics_rules_cnt_lbl.config(text=f"{len(rules)} {'regla activa' if len(rules) == 1 else 'reglas activas'}")
+                for iid in self.metrics_rules_tree.get_children():
+                    self.metrics_rules_tree.delete(iid)
+                if not rules:
+                    self.metrics_rules_tree.insert(
+                        "", "end", iid="r_empty",
+                        values=("—", "Sin reglas aún", "Se crean al repetirse un fallo 2+ veces.", "0"),
+                        tags=("empty",),
+                    )
+                else:
+                    for idx, lr in enumerate(rules[:30]):
+                        self.metrics_rules_tree.insert(
+                            "", "end", iid=f"r{idx}",
+                            values=(lr.get("target", ""), f"{lr.get('issue', '')} ({lr.get('trigger_count', 0)}×)", lr.get("action_desc", ""), int(lr.get("prevented_count", 0))),
+                            tags=("rule",),
+                        )
+            if hasattr(self, "metrics_events_tree"):
+                evs = list(reversed(snap.get("recent_events") or ()))[:40]
+                for iid in self.metrics_events_tree.get_children():
+                    self.metrics_events_tree.delete(iid)
+                if not evs:
+                    self.metrics_events_tree.insert(
+                        "", "end", iid="e_empty",
+                        values=("--:--", "Sin incidentes", "—", "Todo funcionando correctamente.", "OK"),
+                        tags=("empty",),
+                    )
+                else:
+                    for idx, ev in enumerate(evs):
+                        ts_s = time.strftime("%H:%M:%S", time.localtime(float(ev.get("ts") or 0.0)))
+                        where = ev.get("map_label") or "General"
+                        if ev.get("channel") is not None:
+                            ch_s = f"CH.{int(ev['channel']):02d}" if isinstance(ev["channel"], int) else str(ev["channel"])
+                            where = f"{where} · {ch_s}"
+                        ok_ev = bool(ev.get("resolved"))
+                        self.metrics_events_tree.insert(
+                            "", "end", iid=f"ev{idx}",
+                            values=(ts_s, ev.get("title", ""), where, ev.get("solution") or ev.get("cause") or "", "OK" if ok_ev else "Pend."),
+                            tags=("ok" if ok_ev else "warn",),
+                        )
             if hasattr(self, "metrics_tree"):
                 for iid in self.metrics_tree.get_children():
                     self.metrics_tree.delete(iid)
@@ -6759,14 +7841,17 @@ class MapleCastLiveBoardApp:
         metrics = getattr(self, "_metrics", None)
         if metrics is None:
             return
+        target_sec = parse_interval_seconds(getattr(self, "_interval_text_cache", "8:30"), default_sec=510.0)
+        chart_png = metrics.render_metrics_chart_png_bytes(target_sec=target_sec)
         self._notify_discord(
-            "📊 Resumen de Métricas",
-            "Estado real acumulado de la sesión actual:",
+            "📊 Métricas Completas de Soni3Laws",
+            "Estado real, errores/soluciones y reglas aprendidas de la sesión actual:",
             color=0x38BDF8,
             include_screenshot=False,
             fields=metrics.format_discord_fields(),
+            pre_captured_image=chart_png,
         )
-        self.set_status("📤 Enviando métricas a Discord...", "#A5B4FC")
+        self.set_status("📤 Enviando métricas y gráfico a Discord...", "#A5B4FC")
 
     # ------------------------------------------------------------------
     # Discord (Webhooks con Foto + Bot Remoto Opcional) & Guardián 24/7
@@ -6783,7 +7868,7 @@ class MapleCastLiveBoardApp:
             T = getattr(self, "_ui_colors", UI_THEMES["dark"])
             if hasattr(self, "discord_status_lbl"):
                 if tok and cid:
-                    txt, fg = "🟢 Bot Discord activo (!estado, !foto, !metricas, !pausar, !reanudar)", T["OK_FG"]
+                    txt, fg = "🟢 Bot Discord activo (!estado, !foto, !metricas, !errores, !aprendizaje, !terminar, !pausar, !reanudar)", T["OK_FG"]
                 elif wh:
                     txt, fg = "🟢 Webhook Discord configurado (alertas con foto activas).", T["OK_FG"]
                 else:
@@ -6897,7 +7982,33 @@ class MapleCastLiveBoardApp:
         cooldown_sec=15.0,
         force=False,
     ):
-        """Envía a Discord una alerta detallada de error con captura instantánea y estado OpenCV."""
+        """Envía a Discord una alerta detallada de error con captura instantánea y estado OpenCV (y siempre registra el evento)."""
+        metrics = getattr(self, "_metrics", None)
+        if metrics is not None:
+            t_low = f"{title} {phase}".lower()
+            if "error de mapa" in t_low or "fallo de mapa" in t_low:
+                ev_kind = "map_error"
+            elif "canal" in t_low:
+                ev_kind = "channel_error"
+            elif "fsr" in t_low:
+                ev_kind = "fsr_fail"
+            elif "guardián" in t_low or "guardian" in t_low or "juego no visible" in t_low:
+                ev_kind = "guardian"
+            elif "excepción" in t_low or "excepcion" in t_low:
+                ev_kind = "exception"
+            else:
+                ev_kind = "other"
+            map_k_ev = str(map_label or getattr(self, "current_map_key", "") or "")
+            metrics.record_event(
+                ev_kind,
+                re.sub(r"^[🚨⚠️🛡️🛡🔌\s]+", "", str(title or "")).strip() or "Error",
+                str(reason or ""),
+                str(action_taken or "Registrado para análisis."),
+                map_key=map_k_ev,
+                map_label=str(map_label or getattr(self, "current_map_label", "") or ""),
+                channel=target_ch,
+                resolved=("recuper" in str(action_taken or "").lower() or "reanud" in str(action_taken or "").lower()),
+            )
         wh, tok, cid = self._get_discord_creds()
         if not wh and not (tok and cid):
             return False
@@ -6964,12 +8075,12 @@ class MapleCastLiveBoardApp:
             fields = self._metrics.format_discord_fields() if getattr(self, "_metrics", None) is not None else None
             if wh and send_discord_webhook is not None:
                 ok, detail = send_discord_webhook(
-                    wh, "✅ Prueba MapleCast Live Board",
-                    f"Conexión exitosa desde **MapleCast v{APP_VERSION}**.",
+                    wh, "✅ Prueba Soni3Laws",
+                    f"Conexión exitosa desde **Soni3Laws v{APP_VERSION}**.",
                     color=0x10B981, fields=fields, image_bytes=img_b,
                 )
             elif tok and cid and send_discord_channel_message is not None:
-                embed = {"title": "✅ Prueba MapleCast Live Board", "description": f"Bot remoto conectado (**v{APP_VERSION}**).", "color": 0x10B981}
+                embed = {"title": "✅ Prueba Soni3Laws", "description": f"Bot remoto conectado (**v{APP_VERSION}**).", "color": 0x10B981}
                 ok, detail = send_discord_channel_message(tok, cid, embed=embed, image_bytes=img_b)
             else:
                 ok, detail = False, "Módulo Discord no disponible"
@@ -6984,6 +8095,8 @@ class MapleCastLiveBoardApp:
 
     def _discord_cmd_status(self):
         st = "🟢 Ejecutando" if self.is_running else "⏸ En pausa"
+        if self.is_running and getattr(self, "_stop_after_round", False):
+            st += " · ⏳ Parará al fin de ronda"
         ch = f"CH.{self.current_channel}" if self.current_channel is not None else "--"
         with self._entries_lock:
             nm = len(self.entries)
@@ -6998,18 +8111,52 @@ class MapleCastLiveBoardApp:
     def _discord_cmd_metrics(self):
         return self._metrics.format_text_report() if getattr(self, "_metrics", None) is not None else "Métricas no disponibles."
 
+    def _discord_cmd_metrics_rich(self):
+        metrics = getattr(self, "_metrics", None)
+        if metrics is None:
+            return None
+        target_sec = parse_interval_seconds(getattr(self, "_interval_text_cache", "8:30"), default_sec=510.0)
+        return {
+            "title": "📊 Métricas Completas de Soni3Laws",
+            "description": "Resumen en vivo, análisis de errores/soluciones y reglas de auto-aprendizaje.",
+            "color": 0x38BDF8,
+            "fields": metrics.format_discord_fields(),
+            "image_bytes": metrics.render_metrics_chart_png_bytes(target_sec=target_sec),
+        }
+
+    def _discord_cmd_errors(self):
+        metrics = getattr(self, "_metrics", None)
+        return metrics.format_errors_report(limit=10) if metrics is not None else "Métricas no disponibles."
+
+    def _discord_cmd_learning(self):
+        metrics = getattr(self, "_metrics", None)
+        return metrics.format_learning_report(limit=10) if metrics is not None else "Métricas no disponibles."
+
     def _discord_cmd_pause(self):
         if self.is_running:
+            self._stop_after_round = False
+            self._safe_ui(self._refresh_stop_after_round_btn)
             self._request_stop("discord", "⏸ Pausa solicitada remotamente desde Discord.", "#FFB74D")
             self.log_event("⏸ Pausa solicitada remotamente desde Discord.")
             return "⏸ Pausa solicitada. Deteniendo al terminar la acción actual."
         return "Ya está en pausa."
 
+    def _discord_cmd_stop_after_round(self):
+        if not self.is_running:
+            return "La automatización no está ejecutándose actualmente."
+        if getattr(self, "_stop_after_round", False):
+            return "⏳ Ya está programado detenerse al finalizar la ronda actual."
+        self._stop_after_round = True
+        self._safe_ui(self._refresh_stop_after_round_btn)
+        self.log_event("⏳ Parada al final de ronda solicitada remotamente desde Discord.")
+        self.set_status("⏳ Parada limpia programada desde Discord (al finalizar la ronda).", "#E8C476")
+        return "⏳ Programado: terminaré la ronda actual, volveré a ciudad y me detendré automáticamente."
+
     def _discord_cmd_resume(self):
         if not self.is_running:
             self._safe_ui(self.toggle_run)
             self.log_event("▶ Reanudación solicitada remotamente desde Discord.")
-            return "▶ Iniciando ronda en MapleCast Live Board."
+            return "▶ Iniciando ronda en Soni3Laws."
         return "Ya está ejecutándose."
 
     def _is_any_game_surface_visible(self):
@@ -7177,6 +8324,8 @@ class MapleCastLiveBoardApp:
                                 color=0x10B981,
                             )
                         self._reset_game_screen_clean(context="guardian_resume")
+                        self._passive_skill_done_session = False
+                        self.activate_passive_skill_if_needed(reason="game_reopen")
                         return "RESUMED"
                 else:
                     seen_streak = 0
@@ -7243,7 +8392,7 @@ class MapleCastLiveBoardApp:
             try:
                 voice_name = self._voice_name_cache or "es-MX-DaliaNeural"
                 mp3 = voice_agent.synthesize_speech_mp3(
-                    "Hola, soy el agente de voz de MapleCast Live Board. Todo funciona correctamente.",
+                    "Hola, soy el agente de voz de Soni3Laws. Todo funciona correctamente.",
                     voice=voice_name,
                 )
                 self._update_voice_status_label("🔊 Reproduciendo audio de prueba...", "#00E5FF")
@@ -7263,7 +8412,7 @@ class MapleCastLiveBoardApp:
 
         threading.Thread(target=_worker, daemon=True).start()
 
-    def _send_voice_alert_async(self, text, title="🎙️ MapleCast Agente de Voz"):
+    def _send_voice_alert_async(self, text, title="🎙️ Soni3Laws Agente de Voz"):
         if not VOICE_AGENT_OK or voice_agent is None:
             return
         spoken = voice_agent._clean_text_for_speech(text)
@@ -7363,7 +8512,7 @@ class MapleCastLiveBoardApp:
             )
         if getattr(self, "_voice_enabled_cache", False):
             self._send_voice_alert_async(
-                f"Alerta de seguridad en MapleCast: {kind}. {reason}. El bot se pausó automáticamente.",
+                f"Alerta de seguridad en Soni3Laws: {kind}. {reason}. El bot se pausó automáticamente.",
                 title=f"🛡 Alerta de Voz: {kind}",
             )
         return kind
@@ -7598,7 +8747,7 @@ class MapleCastLiveBoardApp:
         ok_go = messagebox.askyesno(
             "Instalar OpenCV (Radar CV)",
             "Esta PC no tiene instalado opencv-python / numpy en el Python actual.\n\n"
-            "¿Deseas instalarlos automáticamente ahora y reiniciar MapleCast?",
+            "¿Deseas instalarlos automáticamente ahora y reiniciar Soni3Laws?",
         )
         if not ok_go:
             return
@@ -8437,6 +9586,13 @@ class MapleCastLiveBoardApp:
             self.set_status(f"🧭 Clic en [Go Now] ➔ viajando a {display_name}...", "#FFD54F")
             if getattr(self, "_metrics", None) is not None:
                 self._metrics.record_incident("go_now")
+                self._metrics.record_event(
+                    "go_now", "Ruta Go Now",
+                    "Panel de navegación automática detectado",
+                    "Clic automático en [Go Now] y confirmación",
+                    map_label=str(display_name or ""),
+                    resolved=True,
+                )
             pyautogui.moveTo(go_pos[0], go_pos[1], duration=0.07)
             pyautogui.click(go_pos[0], go_pos[1])
             self._park_mouse_away_from_channels()
@@ -8511,6 +9667,14 @@ class MapleCastLiveBoardApp:
         self.set_status("🛡️ Cerrando Menú Escape (Esc)...", "#FFB74D")
         if getattr(self, "_metrics", None) is not None:
             self._metrics.record_incident("esc_menu")
+            self._metrics.record_event(
+                "esc_menu", "Menú Escape abierto",
+                f"El menú interfirió ({context or 'en recorrido'})",
+                "Cerrado automáticamente sin loop",
+                map_key=str(getattr(self, "current_map_key", "") or ""),
+                map_label=str(getattr(self, "current_map_label", "") or ""),
+                resolved=True,
+            )
 
         def _wait_menu_closed(timeout=0.75):
             end_t = time.time() + timeout
@@ -8759,8 +9923,24 @@ class MapleCastLiveBoardApp:
             self.log_event("🐾 Familiares inactivos tras reconexión -> recargando/activando...")
             self.recharge_familiars_f7(reason="relogin")
 
+        # Reactivar skill pasiva (tecla 5 por defecto) tras reconexión
+        self._passive_skill_done_session = False
+        self.activate_passive_skill_if_needed(reason="relogin")
+
+        try:
+            self.check_fsr_ready_on_screen(update_ui=True)
+        except Exception:
+            pass
+
         lost_sec = max(1.0, (time.monotonic() - relogin_t0) + max(0.0, float(extra_lost_sec or 0.0)))
         self._last_relogin_lost_sec = lost_sec
+        if getattr(self, "_metrics", None) is not None:
+            self._metrics.record_event(
+                "relogin", "Reconexión",
+                "Desconexión del servidor detectada",
+                f"Reconectado por [Log In], familiares y pasiva activados ({int(lost_sec)}s)",
+                resolved=True,
+            )
         if getattr(self, "is_running", False) and not self.stop_requested:
             self._handle_relogin_catchup_and_notify(lost_sec)
 
@@ -8785,6 +9965,15 @@ class MapleCastLiveBoardApp:
         self.set_status("💀 Muerto -> reviviendo (Enter) para recastear el mismo mapa...", "#FF8A80")
         if getattr(self, "_metrics", None) is not None:
             self._metrics.record_incident("death")
+            self._metrics.record_event(
+                "death", "Muerte detectada",
+                "El personaje murió en el mapa",
+                "Revivido con Enter/OK y recast programado",
+                map_key=str(getattr(self, "current_map_key", "") or ""),
+                map_label=str(getattr(self, "current_map_label", "") or ""),
+                channel=getattr(self, "current_channel", None),
+                resolved=True,
+            )
 
         if from_ai and ok_pos is not None:
             pyautogui.click(ok_pos[0], ok_pos[1])
@@ -9279,6 +10468,10 @@ class MapleCastLiveBoardApp:
             return False
 
         # Intentar siempre primero el pegado rápido Ctrl+V; escritura directa solo como último recurso en este mapa
+        metrics_tp = getattr(self, "_metrics", None)
+        if metrics_tp is not None and metrics_tp.has_rule("clipboard_guard_map", map_key=display_name):
+            time.sleep(0.15)
+            metrics_tp.record_rule_prevented("clipboard_guard_map", map_key=display_name)
         self._prefer_direct_type_until = 0.0
         found = False
         stale_detected = False
@@ -9296,6 +10489,13 @@ class MapleCastLiveBoardApp:
                     _note_stale_clipboard()
                 if getattr(self, "_metrics", None) is not None:
                     self._metrics.record_incident("stale_clipboard")
+                    self._metrics.record_event(
+                        "clipboard", "Portapapeles desfasado",
+                        f"Pegó '{pasted_txt}' en vez de '{effective_term}'",
+                        "Portapapeles re-sincronizado y reintento automático",
+                        map_label=str(display_name or ""),
+                        resolved=True,
+                    )
                 self.log_event(
                     f"⚠️ Portapapeles remoto desfasado (pegó '{pasted_txt}' en vez de '{effective_term}') -> reintentando..."
                 )
@@ -11152,6 +12352,183 @@ class MapleCastLiveBoardApp:
         self.stop_requested = False
         threading.Thread(target=lambda: self.recharge_familiars_f7(reason="manual"), daemon=True).start()
 
+    def _detect_local_maple_pid(self):
+        """Devuelve el PID de la ventana local de MapleStory (excluyendo navegadores) o None si no existe."""
+        if not sys.platform.startswith("win"):
+            return None
+        try:
+            user32 = ctypes.windll.user32
+            found_pid = []
+            WNDENUMPROC = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+
+            def _cb(hwnd, _lp):
+                if not user32.IsWindowVisible(hwnd):
+                    return True
+                ln = user32.GetWindowTextLengthW(hwnd)
+                if ln <= 0:
+                    return True
+                buf = ctypes.create_unicode_buffer(ln + 1)
+                user32.GetWindowTextW(hwnd, buf, ln + 1)
+                title = (buf.value or "").strip()
+                tl = title.lower()
+                if tl.startswith("maplestory") and not any(b in tl for b in ("chrome", "edge", "firefox", "brave", "opera", "discord", "maplecast", "soni3laws")):
+                    pid = ctypes.c_ulong(0)
+                    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+                    if pid.value:
+                        found_pid.append(int(pid.value))
+                        return False
+                return True
+
+            user32.EnumWindows(WNDENUMPROC(_cb), 0)
+            return found_pid[0] if found_pid else None
+        except Exception:
+            return None
+
+    def _sync_maple_session_pid(self):
+        """Si MapleStory se cerró y volvió a abrir (nuevo PID local), reinicia el flag de skill pasiva."""
+        pid = self._detect_local_maple_pid()
+        if pid is not None:
+            prev = getattr(self, "_last_maple_pid", None)
+            if prev is not None and pid != prev:
+                self._passive_skill_done_session = False
+                self.log_event("🔄 Nueva instancia de MapleStory detectada -> Skill pasiva lista para activarse.")
+            self._last_maple_pid = pid
+
+    def activate_passive_skill_if_needed(self, reason="auto", force=False):
+        """Activa la skill pasiva (tecla 5 por defecto) UNA vez al iniciar el juego y tras cada reconexión/reapertura."""
+        self._sync_maple_session_pid()
+        if not force:
+            if not getattr(self, "_auto_passive_skill_cache", True):
+                return False
+            if getattr(self, "_passive_skill_done_session", False):
+                return False
+            if self.stop_requested:
+                return False
+            if CV_VISION and vision_cv is not None:
+                try:
+                    full_img, fx0, fy0 = self._grab_full_screen_for_cv()
+                    excl = self._get_own_window_rects(fx0, fy0)
+                    bgr = vision_cv._mask_excluded_rects(vision_cv.to_bgr(full_img), excl)
+                    game_visible = (
+                        vision_cv.detect_game_viewport_cv(bgr) is not None
+                        or vision_cv.detect_maple_titlebar_cv(bgr) is not None
+                    )
+                except Exception:
+                    game_visible = True
+                if not game_visible:
+                    self.log_event("✨ Juego no visible al activar Skill pasiva -> pendiente.")
+                    return False
+
+        self.dismiss_escape_menu_if_open(context="passive_skill")
+        fx, fy = self._get_safe_game_focus_coords()
+        pyautogui.click(fx, fy)
+        time.sleep(0.10)
+        k = self._get_keybind("_passive_skill_key_cache", "5")
+        pydirectinput.keyDown(k)
+        time.sleep(0.08)
+        pydirectinput.keyUp(k)
+        time.sleep(0.35)
+        self._passive_skill_done_session = True
+        self.log_event(f"✨ Skill pasiva activada (Tecla {k.upper()}) [{reason}].")
+        self.set_status(f"✨ Skill pasiva activada (Tecla {k.upper()}).", "#34D399")
+        return True
+
+    def trigger_manual_passive_skill(self):
+        if self.is_running:
+            self.set_status("✨ Activación manual pausada mientras corre una ronda.", "#FBBF24")
+            return
+        self.stop_requested = False
+        threading.Thread(target=lambda: self.activate_passive_skill_if_needed(reason="manual", force=True), daemon=True).start()
+
+    def _probe_fsr_status_async(self):
+        """Comprueba periódicamente en segundo plano el ícono FSR en juego sin bloquear la UI."""
+        if not CV_VISION or vision_cv is None:
+            return
+        if getattr(self, "_fsr_probe_inflight", False):
+            return
+        now = time.time()
+        if (now - float(getattr(self, "_fsr_probe_last_ts", 0.0) or 0.0)) < 12.0:
+            return
+        self._fsr_probe_inflight = True
+        self._fsr_probe_last_ts = now
+
+        def _worker():
+            try:
+                if (time.time() - float(getattr(self, "_last_fsr_cast_ts", 0.0) or 0.0)) < 30.0:
+                    self._record_fsr_cv_state("ON_CD", {"reason": "recent_local_cast"})
+                    return
+                full_img, ox, oy = self._grab_full_screen_for_cv()
+                excl = self._get_own_window_rects(ox, oy)
+                bgr = vision_cv._mask_excluded_rects(vision_cv.to_bgr(full_img), excl)
+                if hasattr(vision_cv, "detect_login_screen_cv") and vision_cv.detect_login_screen_cv(bgr) is not None:
+                    return
+                vp = vision_cv.detect_game_viewport_cv(bgr)
+                region = None
+                hint_box = None
+                gx = gy = gw = gh = 0
+                if vp is not None and vp.get("rect"):
+                    gx, gy, gw, gh = [int(v) for v in vp["rect"]]
+                    region = (gx, gy, gx + gw, gy + gh)
+                    rel_b = getattr(self, "_last_fsr_rel_box", None)
+                    if rel_b is not None and len(rel_b) == 4:
+                        rx, ry, bw, bh = [int(v) for v in rel_b]
+                        hx, hy = gx + rx, gy + ry
+                        if hx >= gx and hy >= gy and (hx + bw) <= (gx + gw) and (hy + bh) <= (gy + gh) and bw >= 10 and bh >= 10:
+                            hint_box = (hx, hy, bw, bh)
+                info = vision_cv.detect_fsr_icon_cv(bgr, region=region, hint_box=hint_box)
+                if info is not None:
+                    if info.get("ready"):
+                        if vp is not None and vp.get("rect") and info.get("box"):
+                            fx, fy, fw, fh = [int(v) for v in info["box"]]
+                            self._last_fsr_rel_box = (fx - gx, fy - gy, fw, fh)
+                        self._record_fsr_cv_state("READY", info)
+                    else:
+                        self._record_fsr_cv_state("ON_CD", info)
+            except Exception:
+                pass
+            finally:
+                self._fsr_probe_inflight = False
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _sync_entry_fsr_from_bridge(self, ent):
+        """Actualiza en sitio los campos FSR de ent desde el Web Bridge/alertas activas antes de entrar o dejar un canal."""
+        if ent is None or not getattr(ent, "key", None):
+            return False
+        found = None
+        if self._bridge_payload is not None and (time.time() - self._bridge_ts) <= BRIDGE_STALE_SEC:
+            try:
+                _, live_rows = parse_live_bridge_payload(self._bridge_payload, target_worker=self._worker_filter_cache)
+                live_match = next((r for r in live_rows if r.get("key") == ent.key), None)
+                if live_match is not None:
+                    found = {
+                        "has_fsr": bool(live_match.get("fsr", False)),
+                        "fsr_channels": _normalize_fsr_channels(live_match.get("fsr_channels")),
+                        "fsr_requester": str(live_match.get("fsr_requester") or ""),
+                    }
+            except Exception:
+                pass
+        if found is None or not found["has_fsr"]:
+            for req in list(getattr(self, "_active_fsr_requests", None) or ()):
+                if req.get("key") == ent.key:
+                    found = {
+                        "has_fsr": True,
+                        "fsr_channels": _normalize_fsr_channels(req.get("channels")),
+                        "fsr_requester": str(req.get("requester") or ""),
+                    }
+                    break
+        if found is None:
+            return False
+        with self._entries_lock:
+            changed = (
+                bool(getattr(ent, "has_fsr", False)) != found["has_fsr"]
+                or list(getattr(ent, "fsr_channels", None) or ()) != found["fsr_channels"]
+            )
+            ent.has_fsr = found["has_fsr"]
+            ent.fsr_channels = list(found["fsr_channels"])
+            ent.fsr_requester = found["fsr_requester"]
+        return changed
+
     def _prune_expired_bridge_commands(self):
         now = time.time()
         expired = []
@@ -11163,6 +12540,8 @@ class MapleCastLiveBoardApp:
                 else:
                     expired.append(c)
             self._bridge_commands = keep
+            if not self._bridge_commands and hasattr(self, "_bridge_cmd_event"):
+                self._bridge_cmd_event.clear()
         if not expired:
             return
         sver = _parse_bridge_version(getattr(self, "_bridge_script_source", ""))
@@ -11171,7 +12550,7 @@ class MapleCastLiveBoardApp:
             if c.get("action") != "click_fsr":
                 continue
             if sver < REQUIRED_USERSCRIPT_MIN_VER:
-                reason = "Tampermonkey tiene una versión antigua del script — pulsa 'Script' en la app y pega v5.3 en Tampermonkey."
+                reason = "Tampermonkey tiene una versión antigua del script — pulsa 'Script' en la app y pega v5.6 en Tampermonkey."
             elif last_ts <= 0.0 or (now - last_ts) > 35.0:
                 reason = "La pestaña inaribot.io estuvo desconectada o suspendida sin responder al Web Bridge."
             else:
@@ -11198,6 +12577,8 @@ class MapleCastLiveBoardApp:
         with self._bridge_cmd_lock:
             for existing in self._bridge_commands:
                 if existing.get("action") == "click_fsr" and existing.get("key") == map_key and int(existing.get("channel") or 0) == ch_int:
+                    if hasattr(self, "_bridge_cmd_event"):
+                        self._bridge_cmd_event.set()
                     return existing
             self._bridge_cmd_seq += 1
             cmd = {
@@ -11210,6 +12591,8 @@ class MapleCastLiveBoardApp:
                 "created_at": now,
             }
             self._bridge_commands.append(cmd)
+            if hasattr(self, "_bridge_cmd_event"):
+                self._bridge_cmd_event.set()
             return cmd
 
     def _peek_bridge_commands(self):
@@ -11227,6 +12610,8 @@ class MapleCastLiveBoardApp:
                 else:
                     keep.append(c)
             self._bridge_commands = keep
+            if not self._bridge_commands and hasattr(self, "_bridge_cmd_event"):
+                self._bridge_cmd_event.clear()
         if removed is not None:
             if ok:
                 if getattr(self, "_metrics", None) is not None:
@@ -11249,7 +12634,7 @@ class MapleCastLiveBoardApp:
                     dedup_key=f"fsr_ack:{removed.get('key')}:{removed.get('channel')}",
                 )
 
-    def check_fsr_ready_on_screen(self):
+    def check_fsr_ready_on_screen(self, update_ui=True, skip_local_grace=False):
         """Comprueba con OpenCV si el ícono FSR (Tecla 2) está disponible o en cooldown (CD).
         Cuando OpenCV está disponible, NUNCA cae a READY_WEB si el juego está visible y no se ve el ícono listo.
         """
@@ -11257,7 +12642,9 @@ class MapleCastLiveBoardApp:
         web_says_cd = bool(wstat and ("cd" in wstat or re.search(r"\d", wstat)))
         web_says_ready = bool("available" in wstat and not web_says_cd)
 
-        if (time.time() - float(getattr(self, "_last_fsr_cast_ts", 0.0) or 0.0)) < 30.0:
+        if not skip_local_grace and (time.time() - float(getattr(self, "_last_fsr_cast_ts", 0.0) or 0.0)) < 30.0:
+            if update_ui:
+                self._record_fsr_cv_state("ON_CD", {"reason": "recent_local_cast"})
             return ("ON_CD", {"reason": "recent_local_cast"})
 
         if CV_VISION and vision_cv is not None:
@@ -11285,7 +12672,11 @@ class MapleCastLiveBoardApp:
                         if vp is not None and vp.get("rect") and info.get("box"):
                             fx, fy, fw, fh = [int(v) for v in info["box"]]
                             self._last_fsr_rel_box = (fx - gx, fy - gy, fw, fh)
+                        if update_ui:
+                            self._record_fsr_cv_state("READY", info)
                         return ("READY", info)
+                    if update_ui:
+                        self._record_fsr_cv_state("ON_CD", info)
                     return ("ON_CD", info)
             except Exception:
                 pass
@@ -11323,7 +12714,7 @@ class MapleCastLiveBoardApp:
             return False
         return (ent.key, ch_int) not in self._fsr_done_this_round
 
-    def try_cast_fsr_in_current_map(self, ent, ch):
+    def try_cast_fsr_in_current_map(self, ent, ch, after_frenzy=False):
         """Pulsa la tecla 2 (FSR) solo en el canal exacto y si no está en cooldown; encola clic en ✓ +FSR en la web."""
         if self.stop_requested:
             return "STOPPED"
@@ -11343,10 +12734,23 @@ class MapleCastLiveBoardApp:
                 dedup_key=f"fsr_wrong_ch:{ent.key}:{ch}",
             )
             return "WRONG_CHANNEL"
+        if after_frenzy:
+            time.sleep(0.55)
         state, info_before = self.check_fsr_ready_on_screen()
+        if (
+            state == "ON_CD"
+            and isinstance(info_before, dict)
+            and info_before.get("reason") == "not_ready_in_visible_game"
+            and not self.stop_requested
+        ):
+            time.sleep(0.35)
+            state, info_before = self.check_fsr_ready_on_screen()
         if state in ("ON_CD", "ON_CD_WEB"):
-            self._last_fsr_pill_text = "⏳ FSR: en CD"
-            self._last_fsr_pill_fg = "#FB923C"
+            if state == "ON_CD" and isinstance(info_before, dict) and info_before.get("on_cd"):
+                self._record_fsr_cv_state("ON_CD", info_before)
+            else:
+                self._last_fsr_pill_text = "⏳ FSR: en CD"
+                self._last_fsr_pill_fg = "#FB923C"
             if getattr(self, "_metrics", None) is not None:
                 self._metrics.record_fsr("cd_skip", ent.key, ent.label)
             reason_d = ""
@@ -11371,32 +12775,37 @@ class MapleCastLiveBoardApp:
         fsr_lbl = fsr_k.upper()
         self.set_status(f"🔥 Casteando FSR (Tecla {fsr_lbl}) en {ent.label} (Ch {ch})...", "#FB923C")
         time.sleep(0.10)
-        pydirectinput.keyDown(fsr_k)
-        time.sleep(0.08)
-        pydirectinput.keyUp(fsr_k)
-        time.sleep(0.65)
 
-        if state == "READY":
-            st2, _info2 = self.check_fsr_ready_on_screen()
-            if st2 == "READY" and not self.stop_requested:
-                pydirectinput.keyDown(fsr_k)
-                time.sleep(0.08)
-                pydirectinput.keyUp(fsr_k)
-                time.sleep(0.70)
-                st2, _info2 = self.check_fsr_ready_on_screen()
-            if st2 not in ("ON_CD", "ON_CD_WEB"):
-                self._town_fsr_fail_until[(ent.key, int(ch))] = time.time() + 60.0
-                self.log_event(
-                    f"⚠️ FSR no entró en CD tras pulsar tecla {fsr_lbl} en {ent.label} (Ch {ch}) (post={st2}) -> NO se marcó ✓ +FSR en la web."
-                )
-                self.set_status(f"⚠️ FSR no entró en CD en {ent.label} (Ch {ch}) — sin confirmar en web", "#FFB74D")
-                return "NOT_CAST"
+        st2 = "READY" if state == "READY" else state
+        info2 = None
+        for _attempt in range(3 if state == "READY" else 1):
+            if self.stop_requested:
+                return "STOPPED"
+            pydirectinput.keyDown(fsr_k)
+            time.sleep(0.08)
+            pydirectinput.keyUp(fsr_k)
+            time.sleep(0.85)
+            if state != "READY":
+                break
+            st2, info2 = self.check_fsr_ready_on_screen(update_ui=False, skip_local_grace=True)
+            if st2 in ("ON_CD", "ON_CD_WEB") or st2 != "READY":
+                break
+
+        if state == "READY" and st2 not in ("ON_CD", "ON_CD_WEB"):
+            self._town_fsr_fail_until[(ent.key, int(ch))] = time.time() + 60.0
+            self.log_event(
+                f"⚠️ FSR no entró en CD tras pulsar tecla {fsr_lbl} en {ent.label} (Ch {ch}) (post={st2}) -> NO se marcó ✓ +FSR en la web."
+            )
+            self.set_status(f"⚠️ FSR no entró en CD en {ent.label} (Ch {ch}) — sin confirmar en web", "#FFB74D")
+            return "NOT_CAST"
 
         self._last_fsr_cast_ts = time.time()
         self._fsr_done_this_round.add((ent.key, int(ch)))
         self.queue_web_click_fsr(ent.label, ent.key, ch)
-        self._last_fsr_pill_text = "⏳ FSR: en CD"
-        self._last_fsr_pill_fg = "#FB923C"
+        cd_info = dict(info2) if isinstance(info2, dict) else {}
+        cd_info.setdefault("on_cd", True)
+        cd_info.setdefault("reason", "recent_local_cast")
+        self._record_fsr_cv_state("ON_CD", cd_info)
         if getattr(self, "_metrics", None) is not None:
             self._metrics.record_fsr("cast", ent.key, ent.label)
         if self._discord_flag("_discord_alert_fsr_cache", "discord_alert_fsr_var", default=False):
@@ -11593,6 +13002,8 @@ class MapleCastLiveBoardApp:
                     return
             self.is_running = True
             self.stop_requested = False
+            self._stop_after_round = False
+            self._refresh_stop_after_round_btn()
             self._stop_reason = None
             self._stop_status_msg = ""
             self._guardian_no_game_streak = 0
@@ -11698,6 +13109,13 @@ class MapleCastLiveBoardApp:
         if already_done:
             return "OK"
 
+        # Aplicar reglas auto-aprendidas para evitar repetir fallos en este mapa
+        metrics_lm = getattr(self, "_metrics", None)
+        if metrics_lm is not None and metrics_lm.has_rule("strict_map", map_key=ent.key):
+            self.log_event(f"🧠 Regla aprendida (strict_map) en {ent.label}: pausa extra (+0.35s) antes del teleport.")
+            time.sleep(0.35)
+            metrics_lm.record_rule_prevented("strict_map", map_key=ent.key)
+
         # 1. Memoria de mapa / minimapa OpenCV: si ya estamos en este mapa, saltar el teleport
         if self._is_already_in_target_map(ent.key, ent.label):
             self.log_event(f"📍 Ya en {ent.label} -> saltando teleport.")
@@ -11802,18 +13220,36 @@ class MapleCastLiveBoardApp:
                     self._active_red_watch_targets.add(t)
                     self._arm_channel_watch(ent.key, [t[1]] if t[1] > 0 else None, rounds=PRIORITY_WATCH_ROUNDS)
 
+        if metrics_lm is not None and metrics_lm.has_rule("death_prone_map", map_key=ent.key):
+            def_k = self._get_keybind("_defensive_buff_key_cache", "")
+            if def_k:
+                pydirectinput.press(def_k)
+                time.sleep(0.15)
+            metrics_lm.record_rule_prevented("death_prone_map", map_key=ent.key)
+
         ch_idx = 0
         while ch_idx < len(ordered_channels):
             if self.stop_requested:
                 break
             ch = ordered_channels[ch_idx]
+            self._sync_entry_fsr_from_bridge(ent)
             need_fsr_here = self._should_cast_fsr_here(ent, ch)
             ch_watched = self._is_channel_watched(ent.key, ch)
-            if ch_watched or need_fsr_here:
+            learned_strict_ch = bool(metrics_lm is not None and metrics_lm.has_rule("strict_channel", map_key=ent.key, channel=ch))
+            learned_death_map = bool(metrics_lm is not None and metrics_lm.has_rule("death_prone_map", map_key=ent.key))
+            if learned_strict_ch:
+                metrics_lm.record_rule_prevented("strict_channel", map_key=ent.key, channel=ch)
+            if ch_watched or need_fsr_here or learned_strict_ch:
                 res_ch = self.navigate_and_cast_channel(
                     ch,
                     force_strict_verify=True,
-                    force_frenzy_confirm=bool(ch_watched),
+                    force_frenzy_confirm=bool(ch_watched or learned_strict_ch or learned_death_map),
+                )
+            elif learned_death_map:
+                res_ch = self.navigate_and_cast_channel(
+                    ch,
+                    force_strict_verify=False,
+                    force_frenzy_confirm=True,
                 )
             else:
                 res_ch = self.navigate_and_cast_channel(ch)
@@ -11839,8 +13275,9 @@ class MapleCastLiveBoardApp:
                 if hasattr(ent, "failed_channels"):
                     ent.failed_channels.discard(int(ch))
                 self._consume_channel_watch_round(ent.key, ch, map_label=ent.label, is_retry=is_retry)
+                self._sync_entry_fsr_from_bridge(ent)
                 if self._should_cast_fsr_here(ent, ch):
-                    self.try_cast_fsr_in_current_map(ent, ch)
+                    self.try_cast_fsr_in_current_map(ent, ch, after_frenzy=True)
                 map_ch_consec_fail = 0
                 ch_idx += 1
             else:
@@ -11881,6 +13318,14 @@ class MapleCastLiveBoardApp:
             if is_retry:
                 if getattr(self, "_metrics", None) is not None:
                     self._metrics.record_map_recovered(ent.key)
+                    self._metrics.record_event(
+                        "map_recovered", "Mapa recuperado",
+                        "Fallo inicial en Pasada 1",
+                        "Casteado correctamente en reintento (Pasada 2)",
+                        map_key=ent.key,
+                        map_label=ent.label,
+                        resolved=True,
+                    )
                 self.log_event(f"✅ Reintento OK: {ent.label} ({search_term}) -> canales {ordered_channels}")
             else:
                 self.log_event(f"OK: {ent.label} ({search_term}) -> canales {ordered_channels}")
@@ -12012,8 +13457,11 @@ class MapleCastLiveBoardApp:
                 if empty_round:
                     self.log_event(f"⚠️ Sin mapas disponibles para iniciar ronda #{self.round_counter}.")
                     self.set_status("⚠️ Sin mapas disponibles para recorrer.", "#FFB74D")
-                elif not self.stop_requested and self._is_familiar_recharge_due():
-                    self.recharge_familiars_f7(reason="auto")
+                else:
+                    if not self.stop_requested:
+                        self.activate_passive_skill_if_needed(reason="game_start")
+                    if not self.stop_requested and self._is_familiar_recharge_due():
+                        self.recharge_familiars_f7(reason="auto")
 
                 # Paso B (Pasada 1): Ejecutar en el orden exacto de la web (actualizando cada 10–15s si hay Web Bridge)
                 while not empty_round and not self.stop_requested:
@@ -12146,7 +13594,8 @@ class MapleCastLiveBoardApp:
                         if self.stop_requested:
                             break
                         try:
-                            r_outcome = self._execute_live_map_entry(ent, is_retry=True)
+                            is_retry_eff = ("error" in (ent.status or "").lower()) or bool(getattr(ent, "failed_channels", None))
+                            r_outcome = self._execute_live_map_entry(ent, is_retry=is_retry_eff)
                         except Exception as map_ex:
                             if getattr(self, "_metrics", None) is not None:
                                 self._metrics.record_incident("exception")
@@ -12249,6 +13698,10 @@ class MapleCastLiveBoardApp:
                         self.return_to_town_key1()
                         if not self.stop_requested:
                             self.check_and_activate_town_buff_f6()
+                        try:
+                            self.check_fsr_ready_on_screen(update_ui=True)
+                        except Exception:
+                            pass
                     if not self.stop_requested and self._is_familiar_recharge_due():
                         self.recharge_familiars_f7(reason="auto")
                     if visited_count > 0:
@@ -12288,6 +13741,18 @@ class MapleCastLiveBoardApp:
                         else:
                             self.set_status(f"✅ Ronda #{self.round_counter} completada en {dur // 60}m {dur % 60:02d}s ({visited_count} mapas).", "#00D26A")
                             self.log_event(f"Ronda #{self.round_counter} completada en {dur // 60}m {dur % 60:02d}s ({visited_count} mapas).")
+
+                if getattr(self, "_stop_after_round", False):
+                    self._stop_after_round = False
+                    self._safe_ui(self._refresh_stop_after_round_btn)
+                    self.log_event("✅ Parada limpia completada: ronda finalizada en ciudad.")
+                    self.set_status("✅ Detenido limpiamente al finalizar la ronda (en ciudad).", "#34D399")
+                    self._notify_discord(
+                        "✅ Parada limpia completada",
+                        f"Ronda #{self.round_counter} finalizada. De vuelta en ciudad y detenido.",
+                        color=0x10B981,
+                    )
+                    break
 
                 if not self._auto_repeat_cache:
                     break

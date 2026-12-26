@@ -56,14 +56,14 @@ def _build_multipart_payload(
     return (b"".join(chunks), f"multipart/form-data; boundary={boundary}")
 
 
-def build_discord_embed(title, description, color=0x10B981, fields=None, footer="MapleCast Live Board · MaxiV Studio", has_image=False):
+def build_discord_embed(title, description, color=0x10B981, fields=None, footer="Soni3Laws · MaxiV Studio", has_image=False):
     """Construye un embed uniforme de Discord (compartido por Webhook y Bot Token)."""
     return _build_embed(title, description, color=color, fields=fields, footer=footer, has_image=has_image)
 
 
-def _build_embed(title, description, color=0x10B981, fields=None, footer="MapleCast Live Board · MaxiV Studio", has_image=False):
+def _build_embed(title, description, color=0x10B981, fields=None, footer="Soni3Laws · MaxiV Studio", has_image=False):
     embed = {
-        "title": str(title or "MapleCast Live Board")[:256],
+        "title": str(title or "Soni3Laws")[:256],
         "description": str(description or "")[:4000],
         "color": int(color),
         "footer": {"text": str(footer)[:200]},
@@ -92,7 +92,7 @@ def send_discord_webhook(
     image_bytes=None,
     audio_bytes=None,
     audio_filename="maplecast_voice.mp3",
-    footer="MapleCast Live Board · MaxiV Studio",
+    footer="Soni3Laws · MaxiV Studio",
     timeout=10,
 ):
     """Envía una alerta/embed (con captura JPEG y/o audio MP3 opcional) a un Discord Webhook."""
@@ -101,7 +101,7 @@ def send_discord_webhook(
         return (False, "URL de Webhook Discord inválida")
 
     embed = _build_embed(title, description, color=color, fields=fields, footer=footer, has_image=bool(image_bytes))
-    payload = {"username": "MapleCast Live Board", "embeds": [embed]}
+    payload = {"username": "Soni3Laws", "embeds": [embed]}
 
     try:
         if image_bytes or audio_bytes:
@@ -190,8 +190,11 @@ class DiscordRemoteBot:
         "**Comandos disponibles:**\n"
         "`!estado` — Estado en vivo (mapa, canal, FSR, ronda)\n"
         "`!foto` — Captura actual del juego/pantalla\n"
-        "`!metricas` — Resumen real de métricas de la sesión\n"
+        "`!metricas` — Métricas completas con gráfico, errores y reglas aprendidas\n"
+        "`!errores` — Últimos errores detectados y soluciones aplicadas\n"
+        "`!aprendizaje` — Reglas aprendidas para evitar repetir fallos\n"
         "`!pausar` — Detiene el bot de forma segura\n"
+        "`!terminar` — Termina la ronda actual, vuelve a ciudad y se detiene\n"
         "`!reanudar` — Inicia / reanuda el recorrido\n"
         "`!ayuda` — Muestra esta lista"
     )
@@ -262,9 +265,18 @@ class DiscordRemoteBot:
         if cmd in ("!metricas", "!stats"):
             fn = self.callbacks.get("metrics")
             return (fn() if fn else "Sin métricas disponibles.", False)
+        if cmd in ("!errores", "!errors"):
+            fn = self.callbacks.get("errors")
+            return (fn() if fn else "Sin errores registrados.", False)
+        if cmd in ("!aprendizaje", "!reglas"):
+            fn = self.callbacks.get("learning")
+            return (fn() if fn else "Sin reglas aprendidas aún.", False)
         if cmd in ("!pausar", "!stop"):
             fn = self.callbacks.get("pause")
             return (fn() if fn else "Pausa solicitada.", False)
+        if cmd in ("!terminar", "!finronda", "!stopround"):
+            fn = self.callbacks.get("stop_after_round")
+            return (fn() if fn else "Parada al final de ronda solicitada.", False)
         if cmd in ("!reanudar", "!start"):
             fn = self.callbacks.get("resume")
             return (fn() if fn else "Reanudación solicitada.", False)
@@ -326,7 +338,7 @@ class DiscordRemoteBot:
                                 if res_v.get("transcript"):
                                     rep_txt = f"🎙️ *\"{res_v['transcript']}\"*\n{rep_txt}"
                                 emb_v = _build_embed(
-                                    "MapleCast Agente de Voz",
+                                    "Soni3Laws Agente de Voz",
                                     rep_txt,
                                     color=0x38BDF8 if res_v.get("image_bytes") else 0x10B981,
                                     has_image=bool(res_v.get("image_bytes")),
@@ -345,6 +357,23 @@ class DiscordRemoteBot:
             content = str(msg.get("content") or "").strip()
             if not content.startswith("!"):
                 continue
+            cmd_tok = content.lower().split()[0] if content.split() else ""
+            if cmd_tok in ("!metricas", "!stats") and self.callbacks.get("metrics_rich"):
+                try:
+                    rich = self.callbacks["metrics_rich"]()
+                    if isinstance(rich, dict):
+                        img_b = rich.get("image_bytes")
+                        embed = _build_embed(
+                            rich.get("title") or "📊 Métricas de Soni3Laws",
+                            rich.get("description") or "",
+                            color=int(rich.get("color", 0x38BDF8)),
+                            fields=rich.get("fields"),
+                            has_image=bool(img_b),
+                        )
+                        send_discord_channel_message(self.bot_token, self.channel_id, embed=embed, image_bytes=img_b)
+                        continue
+                except Exception:
+                    pass
             reply_text, want_photo = self.process_message_text(content)
             if reply_text is None:
                 continue
@@ -357,7 +386,7 @@ class DiscordRemoteBot:
                     except Exception:
                         img_bytes = None
             embed = _build_embed(
-                "MapleCast Live Board",
+                "Soni3Laws",
                 reply_text,
                 color=0x38BDF8 if want_photo else 0x10B981,
                 has_image=bool(img_bytes),
