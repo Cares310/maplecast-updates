@@ -1,7 +1,7 @@
 {
-  "version": "1.2.2",
+  "version": "1.2.3",
   "released_at": "2026-12-26",
-  "notes": "Soni3Laws v1.2.2: Tampermonkey v5.7 con auto-actualización (@updateURL/@downloadURL), tests automáticos integrados en build_exe.py, Chequeo rápido (app y !chequeo), actualizaciones remotas desde Discord (!actualizar / !actualizar si), etiqueta multi-PC + !resumen, pausa programada en ciudad, Watchdog anti-cierre, Asistente inicial de 3 pasos (Wizard), envío de soporte sanitizado (.zip) a Discord en 1 clic, y modularización interna.",
+  "notes": "Soni3Laws v1.2.3: corrección del falso \"Error de Canal []\" cuando un canal ya casteado sale de la web mientras se castea otro canal del mismo mapa, y actualización de inaribot_sync.user.js a v5.8 (sincroniza source/log con @version y prueba auto-actualización de Tampermonkey).",
   "files": [
     "app_live_board.py",
     "support_tools.py",
@@ -26,6 +26,6 @@
     "assets/town_buff_f6.png"
   ],
   "exe_file": "Soni3Laws.exe",
-  "exe_url": "https://github.com/Cares310/maplecast-updates/releases/download/v1.2.2/Soni3Laws.exe",
-  "exe_sha256": "01caa0b96a007286b6273b5743ea374fba508f094a23f988333acce49fac5d6b"
+  "exe_url": "https://github.com/Cares310/maplecast-updates/releases/download/v1.2.3/Soni3Laws.exe",
+  "exe_sha256": "eb69ba56a9965c74a18a5aebdca9a95bd5794a7e9d85f2e4886414f8776b20b9"
 }

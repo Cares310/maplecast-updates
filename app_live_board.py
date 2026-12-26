@@ -198,7 +198,7 @@ LIVE_REFRESH_INTERVAL_SEC = 15.0
 BRIDGE_STALE_SEC = 120.0
 BRIDGE_CMD_TTL_SEC = 180.0
 APP_NAME = "Soni3Laws"
-APP_VERSION = "1.2.2"
+APP_VERSION = "1.2.3"
 REQUIRED_USERSCRIPT_MIN_VER = (5, 6)
 PRIORITY_WATCH_ROUNDS = 2
 MAX_CONSECUTIVE_ABORTED_ROUNDS = 3
@@ -12553,6 +12553,7 @@ class MapleCastLiveBoardApp:
         # 2. Recorrer canales pendientes en el mismo orden exacto que muestra la web / app
         ordered_channels = list(pending_chs)
         failed_chs = []
+        cast_ok_chs = set()
         map_ch_consec_fail = 0
         ch_alarm_played = False
         death_retries = 0
@@ -12641,6 +12642,7 @@ class MapleCastLiveBoardApp:
                 break
             elif res_ch is True:
                 ent.cast_channels.add(ch)
+                cast_ok_chs.add(int(ch))
                 if hasattr(ent, "failed_channels"):
                     ent.failed_channels.discard(int(ch))
                 self._consume_channel_watch_round(ent.key, ch, map_label=ent.label, is_retry=is_retry)
@@ -12677,7 +12679,7 @@ class MapleCastLiveBoardApp:
             self._safe_ui(self.refresh_treeview)
             return "STOPPED"
 
-        all_ch_ok = (not failed_chs) and all(c in ent.cast_channels for c in ordered_channels)
+        all_ch_ok = (not failed_chs) and all((int(c) in ent.cast_channels or int(c) in cast_ok_chs) for c in ordered_channels)
         if all_ch_ok:
             ent.status = "Casteado"
             if hasattr(ent, "failed_channels"):
