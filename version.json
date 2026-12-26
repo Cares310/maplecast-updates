@@ -1,7 +1,7 @@
 {
-  "version": "1.2.0",
+  "version": "1.2.1",
   "released_at": "2026-12-26",
-  "notes": "Soni3Laws v1.2.0: rebrand oficial a Soni3Laws con nuevos logos Panda, rediseño completo Obsidian Gold / Porcelain Gold con tabla de mapas en píldoras redondeadas y ajustes reorganizados, botón Fin de ronda y comando Discord !terminar, Skill Pasiva automática (tecla 5), correcciones FSR con confirmación instantánea long-poll v5.6 y estado CD real, métricas avanzadas con auto-aprendizaje y gráficos PNG en Discord (!metricas, !errores, !aprendizaje), y reinicio limpio de mapas o canales que salieron en rojo para que no hereden fallos previos ni activen verificación de CH.",
+  "notes": "Soni3Laws v1.2.1: corrección del falso positivo \"Juego no visible\" de Guardián 24/7 en mapas o ciudades luminosas (ej. Ludibrium) o cuando otra ventana tapa las barras HP/MP, respaldo de detección por íconos exclusivos del HUD (Familiares, Buff Ciudad F6 y FSR), y URL oficial de GitHub por defecto integrada en el actualizador automático.",
   "files": [
     "app_live_board.py",
     "vision_cv.py",
@@ -23,6 +23,6 @@
     "assets/town_buff_f6.png"
   ],
   "exe_file": "Soni3Laws.exe",
-  "exe_url": "https://github.com/Cares310/maplecast-updates/releases/download/v1.2.0/Soni3Laws.exe",
-  "exe_sha256": "b921a5b8396d411917dbf1afe20848edcd5037e2a5b7c8599928af9301d04c7a"
+  "exe_url": "https://github.com/Cares310/maplecast-updates/releases/download/v1.2.1/Soni3Laws.exe",
+  "exe_sha256": "bb5fcbcf10dc93eaeed22829fc9b432ba3518fed6930393e50539553d4ba3039"
 }

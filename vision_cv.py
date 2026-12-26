@@ -1090,25 +1090,40 @@ def detect_maple_titlebar_cv(img):
                 th = y_bot - y_top
                 if not (10 <= th <= 36):
                     continue
-                sub_ic = bgr[y_top:y_bot, max(0, x0 - 4):min(w, x0 + 30)]
+                sub_ic = bgr[y_top:y_bot, max(0, x0 - 4):min(w, x0 + 38)]
                 if sub_ic.size == 0:
                     continue
                 ib = sub_ic[:, :, 0].astype(np.int16)
                 ig = sub_ic[:, :, 1].astype(np.int16)
                 ir = sub_ic[:, :, 2].astype(np.int16)
-                orange = int(((ir > 155) & (ig > 90) & (ib < 110) & ((ir - ib) > 65)).sum())
-                below = bgr[y_bot + 2:min(h, y_bot + 30), x0 + 10:min(w, x0 + 220)]
-                if below.size == 0 or below.mean() > 150:
+                orange = int(((ir > 145) & (ig > 80) & (ib < 120) & ((ir - ib) > 50)).sum())
+                below = bgr[y_bot + 2:min(h, y_bot + 36), x0 + 10:min(w, x0 + min(bw - 20, 260))]
+                if below.size == 0:
+                    continue
+                b_mean = float(below.mean())
+                b_sat = float((below.max(axis=2).astype(np.int16) - below.min(axis=2).astype(np.int16)).mean())
+                b_std = float(below.std())
+                is_flat_light_ui = (b_mean > 205.0 and b_sat < 18.0 and b_std < 26.0) or (b_mean > 232.0 and b_sat < 25.0)
+                if is_flat_light_ui:
                     continue
                 if orange < 4:
-                    # Respaldo para ventana MapleStory pegada al borde izquierdo (hoja naranja recortada)
-                    if not (x0 <= 8 and 14 <= th <= 34 and below.mean() < 125):
-                        continue
-                    t_slice = bgr[max(0, y_top + 3):max(1, y_bot - 3), x0:min(w, x0 + 110)]
-                    if t_slice.size == 0:
-                        continue
-                    t_gray = 0.114 * t_slice[:, :, 0] + 0.587 * t_slice[:, :, 1] + 0.299 * t_slice[:, :, 2]
-                    if int((t_gray < 130).sum()) < 25:
+                    # Respaldo 1: ventana MapleStory pegada al borde izquierdo (hoja naranja recortada)
+                    edge_dark_ok = (x0 <= 8 and 14 <= th <= 34 and b_mean < 125)
+                    t_slice_edge = bgr[max(0, y_top + 3):max(1, y_bot - 3), x0:min(w, x0 + 110)]
+                    edge_txt_ok = False
+                    if edge_dark_ok and t_slice_edge.size > 0:
+                        t_gray = 0.114 * t_slice_edge[:, :, 0] + 0.587 * t_slice_edge[:, :, 1] + 0.299 * t_slice_edge[:, :, 2]
+                        edge_txt_ok = int((t_gray < 130).sum()) >= 25
+                    # Respaldo 2: ventana MapleStory en mapa/ciudad clara bajo compresión CRD
+                    crd_bright_ok = False
+                    if not edge_txt_ok and x0 <= 40 and 14 <= th <= 34 and b_sat >= 24.0 and b_std >= 34.0:
+                        t_slice = bgr[max(0, y_top + 2):max(1, y_bot - 2), x0:min(w, x0 + 130)]
+                        mm_roi = bgr[y_bot + 18:min(h, y_bot + 150), x0 + 4:min(w, x0 + 260)]
+                        if t_slice.size > 0 and mm_roi.size > 0:
+                            t_gray = 0.114 * t_slice[:, :, 0] + 0.587 * t_slice[:, :, 1] + 0.299 * t_slice[:, :, 2]
+                            mm_dark = float((mm_roi.mean(axis=2) < 95).mean())
+                            crd_bright_ok = (int((t_gray < 150).sum()) >= 10) and (mm_dark >= 0.35)
+                    if not (edge_txt_ok or crd_bright_ok):
                         continue
                 return (int(x0), int(y_bot), int(bw))
         return None

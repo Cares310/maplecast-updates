@@ -272,7 +272,7 @@ LIVE_REFRESH_INTERVAL_SEC = 15.0
 BRIDGE_STALE_SEC = 120.0
 BRIDGE_CMD_TTL_SEC = 180.0
 APP_NAME = "Soni3Laws"
-APP_VERSION = "1.2.0"
+APP_VERSION = "1.2.1"
 REQUIRED_USERSCRIPT_MIN_VER = (5, 6)
 PRIORITY_WATCH_ROUNDS = 2
 MAX_CONSECUTIVE_ABORTED_ROUNDS = 3
@@ -8159,8 +8159,28 @@ class MapleCastLiveBoardApp:
             return "▶ Iniciando ronda en Soni3Laws."
         return "Ya está ejecutándose."
 
+    @staticmethod
+    def _has_cv_game_hud_surface(bgr):
+        """Comprueba señales exclusivas de MapleStory (barra título, W, canales, menú ESC o íconos del HUD)."""
+        if bgr is None or not CV_VISION or vision_cv is None:
+            return False
+        if (
+            vision_cv.detect_maple_titlebar_cv(bgr) is not None
+            or vision_cv.detect_world_map_search_cv(bgr) is not None
+            or vision_cv.detect_channel_dialog_cv(bgr) is not None
+            or vision_cv.detect_escape_menu_cv(bgr) is not None
+        ):
+            return True
+        if hasattr(vision_cv, "detect_familiar_icon_cv") and vision_cv.detect_familiar_icon_cv(bgr) is not None:
+            return True
+        if hasattr(vision_cv, "detect_town_buff_f6_cv") and vision_cv.detect_town_buff_f6_cv(bgr) is not None:
+            return True
+        if hasattr(vision_cv, "detect_fsr_icon_cv") and vision_cv.detect_fsr_icon_cv(bgr) is not None:
+            return True
+        return False
+
     def _is_any_game_surface_visible(self):
-        """Comprueba si algún indicador visual del juego (viewport, barra título, W, | o MENU) sigue visible."""
+        """Comprueba si algún indicador visual del juego (viewport, barra título, W, |, MENU o HUD) sigue visible."""
         if self.detect_game_viewport_live() is not None:
             return True
         if self.detect_active_channel_in_grid() is not None:
@@ -8172,10 +8192,7 @@ class MapleCastLiveBoardApp:
                 full_img, ox, oy = self._grab_full_screen_for_cv()
                 excl = self._get_own_window_rects(ox, oy)
                 bgr = vision_cv._mask_excluded_rects(vision_cv.to_bgr(full_img), excl)
-                if (
-                    vision_cv.detect_maple_titlebar_cv(bgr) is not None
-                    or vision_cv.detect_escape_menu_cv(bgr) is not None
-                ):
+                if self._has_cv_game_hud_surface(bgr):
                     return True
             except Exception:
                 pass
@@ -8207,14 +8224,8 @@ class MapleCastLiveBoardApp:
                     if self.recover_login_screen_if_present(extra_lost_sec=extra_lost):
                         return "RELOGGED"
                     return None
-                # Respaldo: barra de título, World Map, Canales o Menú Escape prueban que el juego SIGUE abierto
-                any_game = (
-                    vision_cv.detect_maple_titlebar_cv(bgr) is not None
-                    or vision_cv.detect_world_map_search_cv(bgr) is not None
-                    or vision_cv.detect_channel_dialog_cv(bgr) is not None
-                    or vision_cv.detect_escape_menu_cv(bgr) is not None
-                )
-                if any_game:
+                # Respaldo: barra de título, World Map, Canales, Menú Escape o íconos HUD prueban que el juego SIGUE abierto
+                if self._has_cv_game_hud_surface(bgr):
                     self._guardian_no_game_streak = 0
                     self._guardian_popup_streak = 0
                     return None
