@@ -115,6 +115,18 @@ def is_name_match(ocr_text, label, min_score=0.82):
     return score >= min_score
 
 
+def _is_contiguous_search_term(term, label="", minimap="", catalog_term=""):
+    """Valida que el término SEARCH sea subcadena contigua (sin espacios) del mapa real o del catálogo."""
+    t_cmp = re.sub(r"\s+", "", str(term or "")).strip().lower()
+    if len(t_cmp) < 2:
+        return False
+    for cand in (label, minimap, catalog_term):
+        c_cmp = re.sub(r"\s+", "", str(cand or "")).strip().lower()
+        if c_cmp and t_cmp in c_cmp:
+            return True
+    return False
+
+
 class MapRouteMemory:
     """Memoria persistente de rutas: qué buscar, qué fila elegir y cómo se llama el mapa en el minimapa."""
 
@@ -301,16 +313,42 @@ class MapRouteMemory:
 
     def best_search_term(self, key, default):
         k = str(key or "").lower()
+        cat = self.catalog_lookup(k)
+        cat_term = str((cat or {}).get("search_term") or "").strip()
         with self._lock:
             row = self.maps.get(k)
-            if row and row["search_term"] and row["ok"] >= 1 and row["ok"] >= row["fail"]:
-                return row["search_term"]
-            if row and row.get("ai_learned") and row["search_term"] and row["fail"] == 0:
-                return row["search_term"]
-        cat = self.catalog_lookup(k)
-        if cat and cat.get("search_term"):
-            return cat["search_term"]
+            if row and row["search_term"]:
+                st = str(row["search_term"]).strip()
+                lbl = str(row.get("label") or default or "")
+                valid_st = (
+                    st.lower() == str(default or "").strip().lower()
+                    or _is_contiguous_search_term(st, lbl, catalog_term=cat_term)
+                )
+                if valid_st:
+                    if row["ok"] >= 1 and row["ok"] >= row["fail"]:
+                        return st
+                    if row.get("ai_learned") and row["fail"] == 0:
+                        return st
+        if cat_term:
+            return cat_term
         return default
+
+    def invalidate_search_term(self, key, bad_term=""):
+        """Limpia un search_term guardado que falló en SEARCH para volver al término real/catálogo."""
+        k = str(key or "").strip().lower()
+        bad_low = str(bad_term or "").strip().lower()
+        changed = False
+        with self._lock:
+            row = self.maps.get(k)
+            if row and row.get("search_term"):
+                cur_low = str(row["search_term"]).strip().lower()
+                if not bad_low or cur_low == bad_low:
+                    row["search_term"] = ""
+                    row["ai_learned"] = False
+                    changed = True
+        if changed:
+            self.save()
+        return changed
 
     def expected_names(self, key, label):
         names = [strip_burning(label)]
@@ -385,6 +423,14 @@ class MapRouteMemory:
                 term_suf = map_suffix(clean_term)
                 if term_suf and term_suf != tgt_suf:
                     return (False, "suffix_mismatch")
+
+        # Guardrail 2b: MapleStory SEARCH exige subcadena contigua (rechaza abreviaturas inventadas como 'Library4')
+        cat_entry = self.catalog_lookup(k) or self.catalog_lookup(label)
+        cat_term = str((cat_entry or {}).get("search_term") or "").strip()
+        if clean_term and not _is_contiguous_search_term(clean_term, label, obs, cat_term):
+            clean_term = ""
+            if not obs:
+                return (False, "non_contiguous_term")
 
         with self._lock:
             # Guardrail 4: colisión cruzada con otro mapa conocido (memoria o catálogo)

@@ -858,6 +858,116 @@ def detect_blocking_system_popup_cv(img):
         return None
 
 
+def detect_login_screen_cv(img, region=None):
+    """
+    Detecta la pantalla de selección de mundo/personaje tras desconexión en MapleStory,
+    localizando el botón cian [Log In] debajo del personaje (lado izquierdo) y si hay
+    un modal central ('Connection with the game server has been lost.').
+    """
+    if not CV_AVAILABLE:
+        return None
+    try:
+        bgr = to_bgr(img)
+        if bgr is None:
+            return None
+        h, w = bgr.shape[:2]
+        if region is not None:
+            rx0, ry0, rx1, ry1 = [int(v) for v in region]
+            rx0, ry0 = max(0, rx0), max(0, ry0)
+            rx1, ry1 = min(w, rx1), min(h, ry1)
+        else:
+            tb = detect_maple_titlebar_cv(bgr)
+            if tb is not None:
+                tx, ty, tw = [int(v) for v in tb]
+                rx0, ry0 = max(0, tx), max(0, ty)
+                rx1, ry1 = min(w, tx + tw), min(h, ty + int(round(tw * 0.68)))
+            else:
+                rx0, ry0, rx1, ry1 = 0, 0, w, h
+
+        rw, rh = rx1 - rx0, ry1 - ry0
+        if rw < 360 or rh < 220:
+            return None
+
+        roi = bgr[ry0:ry1, rx0:rx1]
+
+        # Guardia A: panel de mundos a la derecha (encabezados naranja/dorado: Heroic / Interactive)
+        wx0 = int(rw * 0.80)
+        wy0, wy1 = int(rh * 0.04), int(rh * 0.60)
+        wroi = roi[wy0:wy1, wx0:rw]
+        if wroi.size == 0:
+            return None
+        wb, wg, wr = cv2.split(wroi)
+        orange_ratio = float(((wr > 165) & (wg > 100) & (wg < 200) & (wb < 75)).mean())
+        if orange_ratio < 0.004:
+            return None
+
+        # Franja izquierda inferior para botón cian [Log In]
+        lx1 = int(rw * 0.22)
+        ly0, ly1 = int(rh * 0.58), int(rh * 0.88)
+        lroi = roi[ly0:ly1, 0:lx1]
+        if lroi.size == 0:
+            return None
+        b, g, r = cv2.split(lroi)
+        bi, gi, ri = b.astype(np.int16), g.astype(np.int16), r.astype(np.int16)
+        cyan = ((b > 125) & (g > 110) & (r < 90) & ((bi - ri) > 55) & ((gi - ri) > 40)).astype(np.uint8) * 255
+        closed = cv2.morphologyEx(cyan, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_RECT, (11, 5)))
+        num, _lbl, stats, _cen = cv2.connectedComponentsWithStats(closed, connectivity=8)
+
+        found_btn = None
+        best_area = 0
+        for i in range(1, num):
+            x0, y0, bw, bh, area = stats[i]
+            if bw < 28 or bh < 10 or area < 180:
+                continue
+            aspect = bw / max(1.0, float(bh))
+            fill = area / max(1.0, float(bw * bh))
+            if not (2.2 <= aspect <= 5.5 and fill >= 0.70):
+                continue
+            if not (0.06 <= (bw / float(rw)) <= 0.19 and 0.025 <= (bh / float(rh)) <= 0.09):
+                continue
+
+            # Guardia B: tarjeta de personaje gris/neutra encima del botón [Log In]
+            cy_top = max(0, ly0 + y0 - int(round(bh * 2.2)))
+            cy_bot = max(cy_top + 1, ly0 + y0 - max(3, int(round(bh * 0.2))))
+            cx0, cx1 = max(0, x0), min(rw, x0 + bw)
+            card = roi[cy_top:cy_bot, cx0:cx1]
+            if card.size == 0:
+                continue
+            cb, cg, cr = cv2.split(card)
+            neutral_r = float((
+                (np.abs(cr.astype(np.int16) - cb.astype(np.int16)) <= 35)
+                & (cb >= 70) & (cb <= 225)
+                & (cg >= 70) & (cg <= 225)
+                & (cr >= 70) & (cr <= 225)
+            ).mean())
+            if neutral_r < 0.30:
+                continue
+
+            if area > best_area:
+                best_area = int(area)
+                found_btn = (rx0 + int(x0 + bw // 2), ry0 + ly0 + int(y0 + bh // 2))
+
+        if found_btn is None:
+            return None
+
+        # Comprobar si existe el modal central ("Connection with the game server has been lost.")
+        mx0, mx1 = int(rw * 0.28), int(rw * 0.72)
+        my0, my1 = int(rh * 0.36), int(rh * 0.64)
+        mroi = roi[my0:my1, mx0:mx1]
+        mb, mg, mr = cv2.split(mroi)
+        bright_ratio = float(((mb > 170) & (mg > 170) & (mr > 170)).mean())
+        has_modal = bright_ratio >= 0.25
+        modal_center = (rx0 + int((mx0 + mx1) // 2), ry0 + int((my0 + my1) // 2))
+
+        return {
+            "login_btn": found_btn,
+            "has_modal": bool(has_modal),
+            "modal_center": modal_center,
+        }
+    except Exception:
+        return None
+
+
 def detect_escape_menu_cv(img):
     """
     Detecta el MENU de Escape de MapleStory (fila horizontal de pestañas cian
@@ -1282,6 +1392,10 @@ def diagnose_screen_state_cv(img):
     esc_menu = detect_escape_menu_cv(bgr)
     if esc_menu is not None:
         return {"state": "ESC_MENU_OPEN", "pos": (int((esc_menu[0] + esc_menu[2]) // 2), int((esc_menu[1] + esc_menu[3]) // 2)), "details": {"esc_menu": esc_menu}, "elapsed_ms": (time.perf_counter() - t0) * 1000.0}
+
+    login_info = detect_login_screen_cv(bgr)
+    if login_info is not None:
+        return {"state": "LOGIN_SCREEN", "pos": login_info.get("login_btn"), "details": login_info, "elapsed_ms": (time.perf_counter() - t0) * 1000.0}
 
     pos_pop = detect_blocking_system_popup_cv(bgr)
     if pos_pop is not None:
@@ -1932,5 +2046,109 @@ def save_diagnostic_snapshot_cv(img, diag, reason, debug_dir, max_files=15):
             except Exception:
                 pass
         return out_path
+    except Exception:
+        return None
+
+
+_TOWN_BUFF_F6_TEMPLATE_CACHE = {}
+
+
+def _load_town_buff_f6_template(template_path=None):
+    """Carga y cachea assets/town_buff_f6.png tanto en modo .py como en PyInstaller (.exe)."""
+    if not CV_AVAILABLE:
+        return None
+    import sys as _sys
+    candidates = []
+    if template_path:
+        candidates.append(template_path)
+    meipass = getattr(_sys, "_MEIPASS", None)
+    if meipass:
+        candidates.append(os.path.join(meipass, "assets", "town_buff_f6.png"))
+    candidates.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "town_buff_f6.png"))
+    for p in candidates:
+        if p and os.path.exists(p):
+            if p not in _TOWN_BUFF_F6_TEMPLATE_CACHE:
+                img = cv2.imread(p)
+                if img is not None and img.size > 0:
+                    _TOWN_BUFF_F6_TEMPLATE_CACHE[p] = img
+            return _TOWN_BUFF_F6_TEMPLATE_CACHE.get(p)
+    return None
+
+
+def detect_town_buff_f6_cv(img, region=None, template_path=None):
+    """
+    Detecta el buff de ciudad (tecla F6) EXCLUSIVAMENTE en la barra de buffs
+    superior derecha del juego — JAMÁS escanea la barra inferior del teclado.
+    Recorta la plantilla al 70% superior para tolerar el contador numérico inferior.
+    """
+    if not CV_AVAILABLE:
+        return None
+    try:
+        tpl = _load_town_buff_f6_template(template_path=template_path)
+        if tpl is None:
+            return None
+        bgr = to_bgr(img)
+        if bgr is None:
+            return None
+        h, w = bgr.shape[:2]
+
+        if region is not None:
+            rx0, ry0, rx1, ry1 = [int(v) for v in region]
+            rx0, ry0 = max(0, rx0), max(0, ry0)
+            rx1, ry1 = min(w, rx1), min(h, ry1)
+            rw, rh = rx1 - rx0, ry1 - ry0
+            if rw < 140 or rh < 100:
+                return None
+            sx0 = rx0 + int(rw * 0.42)
+            sx1 = rx1
+            sy0 = ry0
+            sy1 = min(ry1, ry0 + min(195, max(90, int(rh * 0.28))))
+        else:
+            tb = detect_maple_titlebar_cv(bgr)
+            if tb is not None:
+                tx, ty, tw = [int(v) for v in tb]
+                sx0 = max(0, tx + int(tw * 0.42))
+                sx1 = min(w, tx + tw)
+                sy0 = max(0, ty)
+                sy1 = min(h, ty + min(195, max(90, int(tw * 0.20))))
+            else:
+                sx0 = int(w * 0.42)
+                sx1 = w
+                sy0 = 0
+                sy1 = min(h, min(195, max(90, int(h * 0.28))))
+
+        roi = bgr[sy0:sy1, sx0:sx1]
+        rh_s, rw_s = roi.shape[:2]
+        if rw_s < 20 or rh_s < 20:
+            return None
+
+        th_orig, tw_orig = tpl.shape[:2]
+        tpl_top_h = max(10, int(round(th_orig * 0.71)))
+        tpl_top = tpl[:tpl_top_h, :, :]
+
+        best_score = -1.0
+        best_box = None
+        for sz in (16, 18, 20, 22, 24, 26, 28, 30, 32):
+            th = max(10, int(round(sz * (tpl_top_h / float(tw_orig)))))
+            if rw_s < sz or rh_s < th:
+                continue
+            t_rs = cv2.resize(tpl_top, (sz, th), interpolation=cv2.INTER_AREA)
+            res = cv2.matchTemplate(roi, t_rs, cv2.TM_CCOEFF_NORMED)
+            _, mx, _, loc = cv2.minMaxLoc(res)
+            if float(mx) > best_score:
+                lx, ly = int(loc[0]), int(loc[1])
+                patch = roi[ly:min(rh_s, ly + sz), lx:min(rw_s, lx + sz)]
+                if patch.size == 0:
+                    continue
+                pb, pg, pr = patch[:, :, 0], patch[:, :, 1], patch[:, :, 2]
+                gold_r = float(((pr > 130) & (pg > 105) & (pb < 110)).mean())
+                cyan_r = float(((pb > 135) & (pg > 145)).mean())
+                if gold_r >= 0.08 and cyan_r >= 0.08:
+                    best_score = float(mx)
+                    best_box = (sx0 + lx, sy0 + ly, int(sz), int(sz))
+
+        if best_box is not None and best_score >= 0.68:
+            return {"box": best_box, "score": round(best_score, 3)}
+        return None
     except Exception:
         return None

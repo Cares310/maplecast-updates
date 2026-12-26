@@ -1,7 +1,7 @@
 {
-  "version": "1.1.2",
+  "version": "1.1.3",
   "released_at": "2026-12-25",
-  "notes": "MapleCast Live Board v1.1.2: auto-actualizador .exe corregido (espera real con ping, limpieza _MEIPASS2 y cierre inmediato), detección multiescala de muerte/revive y [Go Now] (OpenCV + respaldo IA), bloqueo anti-casteo en ciudad tras revivir, Ctrl+V siempre primero, recarga de Familiares por temporizador horario persistente sin umbral y reproducción de audio local en Probar voz.",
+  "notes": "MapleCast Live Board v1.1.3: eliminación del bucle de Menú Escape bajo CRD, bloqueo de abreviaturas IA no contiguas (ej. Library4) + auto-curación de memoria, auto-reconexión por botón [Log In] izquierdo con verificación de Familiares, cálculo de tiempo perdido tras DC con aviso a Discord de mapas a castear y continuación automática, y detección/activación de Buff Ciudad (F6) solo en barra superior derecha.",
   "files": [
     "app_live_board.py",
     "vision_cv.py",
@@ -18,9 +18,10 @@
     "assets/app_logo.png",
     "assets/app_logo.ico",
     "assets/fsr_logo.png",
-    "assets/skull_icon.png"
+    "assets/skull_icon.png",
+    "assets/town_buff_f6.png"
   ],
   "exe_file": "MapleCastLiveBoard.exe",
-  "exe_url": "https://github.com/Cares310/maplecast-updates/releases/download/v1.1.2/MapleCastLiveBoard.exe",
-  "exe_sha256": "cf60a8ad454410b68e8dbf49f813700cedeac8f999c952a9b6fc51d19092df20"
+  "exe_url": "https://github.com/Cares310/maplecast-updates/releases/download/v1.1.3/MapleCastLiveBoard.exe",
+  "exe_sha256": "299fb9fe1dbb3530281e01fcec58f4fa272b89319ecaf85212a0e8e0883480ed"
 }

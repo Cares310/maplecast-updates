@@ -696,7 +696,8 @@ class AISupervisor:
             f"Inspecciona esta captura de MapleStory (contexto: {context}). Hay un posible popup o modal inesperado.\n"
             "Clasifícalo en UNA categoría exacta:\n"
             "- 'anti_bot': CAPTCHA, Lie Detector, Violetta, verificación humana o prueba GM/macro.\n"
-            "- 'disconnect': desconexión del servidor, mantenimiento, crash, error de red.\n"
+            "- 'disconnect': desconexión del servidor sin pantalla de personaje, mantenimiento, crash, error de red.\n"
+            "- 'login_screen': pantalla de selección de mundo/personaje tras desconexión (puede mostrar 'Connection with the game server has been lost' y a la izquierda debajo del personaje el botón azul/cian [Log In]). Devuelve dismiss_point [x,y] del botón [Log In].\n"
             "- 'death': personaje muerto / aviso azul-cian para revivir (\"Click OK or use the Interact/Harvest key to revive\"). Devuelve dismiss_point [x,y] del botón verde/amarillo OK.\n"
             "- 'go_now': panel flotante de ruta/navegación con botón verde [Go Now] / [Stop Route]. Devuelve dismiss_point [x,y] del botón [Go Now].\n"
             "- 'harmless_notice': aviso informativo inofensivo (evento, noticia, chat, parche, logro, tienda cerrada).\n"
@@ -729,6 +730,16 @@ class AISupervisor:
                 "dismiss_point": None,
                 "confidence": max(conf, 0.99),
                 "reason": reason or "anti_bot_detected",
+            }
+        if cat == "login_screen" and conf >= 0.72:
+            pt = _norm_pt_to_px(obj.get("dismiss_point"), ow, oh, orig_offset)
+            return {
+                "anti_bot": False,
+                "category": "login_screen",
+                "action": "relogin",
+                "dismiss_point": pt,
+                "confidence": conf,
+                "reason": reason or "login_screen_detected",
             }
         if cat == "disconnect":
             return {

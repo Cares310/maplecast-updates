@@ -268,7 +268,7 @@ LIVE_REFRESH_INTERVAL_SEC = 15.0
 # Datos de la web con más de 2 min sin actualizarse ya no se consideran "en vivo"
 BRIDGE_STALE_SEC = 120.0
 BRIDGE_CMD_TTL_SEC = 180.0
-APP_VERSION = "1.1.2"
+APP_VERSION = "1.1.3"
 REQUIRED_USERSCRIPT_MIN_VER = (5, 5)
 PRIORITY_WATCH_ROUNDS = 2
 MAX_CONSECUTIVE_ABORTED_ROUNDS = 3
@@ -2596,6 +2596,12 @@ class MapleCastLiveBoardApp:
         self.familiar_summon_key_var = tk.StringVar(value="f8")
         self._familiar_summon_key_cache = "f8"
         self.familiar_summon_key_var.trace_add("write", lambda *_: setattr(self, "_familiar_summon_key_cache", _normalize_keybind(self.familiar_summon_key_var.get(), "f8")))
+        self.town_buff_f6_key_var = tk.StringVar(value="f6")
+        self._town_buff_f6_key_cache = "f6"
+        self.town_buff_f6_key_var.trace_add("write", lambda *_: setattr(self, "_town_buff_f6_key_cache", _normalize_keybind(self.town_buff_f6_key_var.get(), "f6")))
+        self.auto_town_buff_f6_var = tk.BooleanVar(value=True)
+        self._auto_town_buff_f6_cache = True
+        self.auto_town_buff_f6_var.trace_add("write", lambda *_: setattr(self, "_auto_town_buff_f6_cache", bool(self.auto_town_buff_f6_var.get())))
         self.scroll_top_var = tk.BooleanVar(value=True)
         self._scroll_top_cache = True
         self.scroll_top_var.trace_add("write", lambda *_: setattr(self, "_scroll_top_cache", bool(self.scroll_top_var.get())))
@@ -2824,9 +2830,12 @@ class MapleCastLiveBoardApp:
             ("world_map_key", self.world_map_key_var, "w"),
             ("familiar_key", self.familiar_key_var, "f7"),
             ("familiar_summon_key", self.familiar_summon_key_var, "f8"),
+            ("town_buff_f6_key", self.town_buff_f6_key_var, "f6"),
         ):
             if k_name in data and str(data[k_name]).strip():
                 var_obj.set(_normalize_keybind(data[k_name], dflt))
+        if "auto_town_buff_f6" in data:
+            self.auto_town_buff_f6_var.set(bool(data["auto_town_buff_f6"]))
         if "worker_filter" in data and str(data["worker_filter"]).strip():
             self.worker_filter_var.set(str(data["worker_filter"]))
         if "scroll_top" in data:
@@ -2920,6 +2929,8 @@ class MapleCastLiveBoardApp:
         self.cfg["world_map_key"] = _normalize_keybind(self.world_map_key_var.get(), "w")
         self.cfg["familiar_key"] = _normalize_keybind(self.familiar_key_var.get(), "f7")
         self.cfg["familiar_summon_key"] = _normalize_keybind(self.familiar_summon_key_var.get(), "f8")
+        self.cfg["town_buff_f6_key"] = _normalize_keybind(self.town_buff_f6_key_var.get(), "f6")
+        self.cfg["auto_town_buff_f6"] = bool(self.auto_town_buff_f6_var.get())
         self.cfg["worker_filter"] = self.worker_filter_var.get().strip() or "Auto"
         self.cfg["scroll_top"] = bool(self.scroll_top_var.get())
         self.cfg["interval_minutes"] = self.interval_minutes_var.get().strip() or "8:30"
@@ -4177,8 +4188,9 @@ class MapleCastLiveBoardApp:
             self.world_map_key_var.set("w")
             self.familiar_key_var.set("f7")
             self.familiar_summon_key_var.set("f8")
+            self.town_buff_f6_key_var.set("f6")
             self.save_config()
-            self.set_status("⌨ Teclas restauradas (space, 2, 1, w, f7, f8).", T["INFO_FG"])
+            self.set_status("⌨ Teclas restauradas (space, 2, 1, w, f7, f8, f6).", T["INFO_FG"])
 
         w_rk, _ = self._make_btn(khdr, "Restaurar", _reset_keys, bg=T["BTN_BG"], fg=T["BTN_FG"], hover_bg=T["BTN_HOVER"], border=T["BTN_BD"], font=("Segoe UI", 7, "bold"), padx=8, pady=2)
         w_rk.pack(side="right")
@@ -4192,6 +4204,7 @@ class MapleCastLiveBoardApp:
             ("Mapa", self.world_map_key_var),
             ("Esencia Fam", self.familiar_key_var),
             ("Invocar Fam", self.familiar_summon_key_var),
+            ("Buff Ciudad", self.town_buff_f6_key_var),
         )):
             cell = tk.Frame(krow, bg=CARD)
             cell.pack(side="left", fill="x", expand=True, padx=(0 if idx_k == 0 else 6, 0))
@@ -4220,6 +4233,7 @@ class MapleCastLiveBoardApp:
             ("Confirmar Frenzy (Espacio) visualmente y recastear si falla", self.confirm_frenzy_var),
             ("Salto anti-combate (Alt) si falla el cambio de canal", self.combat_jump_cc_var),
             ("Pausar ronda automáticamente si SOS web está activo", self.pause_on_sos_var),
+            ("Activar Buff Ciudad (F6) al llegar a ciudad si no está activo", self.auto_town_buff_f6_var),
         ):
             tk.Checkbutton(
                 gcard, text=txt, variable=var,
@@ -4793,20 +4807,20 @@ class MapleCastLiveBoardApp:
                 return ("anti_bot", reason)
             conf = float(res.get("confidence") or 0.0)
             mm_name = str(res.get("minimap_name") or "").strip()
-            sug_term = str(res.get("suggested_search_term") or "").strip()
             if conf < 0.80:
                 return ("unknown", mm_name)
             if res.get("is_target_map"):
                 if rmem is not None and hasattr(rmem, "learn_from_ai"):
+                    # Solo aprender alias del minimapa aquí; NUNCA sobrescribir search_term sin probarlo en SEARCH
                     ok_l, why_l = rmem.learn_from_ai(
                         base_key, display_name,
-                        suggested_search_term=sug_term,
+                        suggested_search_term="",
                         observed_minimap=mm_name,
                         confidence=conf,
                         verified_arrival=True,
                     )
                     if ok_l and why_l == "learned":
-                        self.log_event(f"🤖 Memoria autoaprendida para '{display_name}' (alias='{mm_name}', search='{sug_term}', conf={conf:.2f})")
+                        self.log_event(f"🤖 Alias de minimapa aprendido para '{display_name}': '{mm_name}' (conf={conf:.2f})")
                         self._safe_ui(self._refresh_memory_ui)
                 return ("match", mm_name or display_name)
             if res.get("is_town"):
@@ -4837,6 +4851,12 @@ class MapleCastLiveBoardApp:
                     f"🤖 IA detectó posible anti-bot/CAPTCHA ({reason}). Pausado para atención humana.",
                 )
                 return "ANTI_BOT"
+            if cat == "login_screen" and conf >= 0.72:
+                self.recover_login_screen_if_present(
+                    force_login_pos=res.get("dismiss_point"),
+                    has_modal_hint=True,
+                )
+                return "RELOGGED"
             if cat == "disconnect":
                 self._trigger_guardian_alert(
                     "DISCONNECT",
@@ -7032,6 +7052,14 @@ class MapleCastLiveBoardApp:
             bgr = vision_cv._mask_excluded_rects(vision_cv.to_bgr(full_img), excl)
             vp = vision_cv.detect_game_viewport_cv(bgr)
             if vp is None:
+                # Si cayó a la pantalla de Login/selección de personaje, volver a entrar automáticamente
+                if vision_cv.detect_login_screen_cv(bgr) is not None:
+                    extra_lost = float(getattr(self, "_guardian_no_game_streak", 0)) * 4.0
+                    self._guardian_no_game_streak = 0
+                    self._guardian_popup_streak = 0
+                    if self.recover_login_screen_if_present(extra_lost_sec=extra_lost):
+                        return "RELOGGED"
+                    return None
                 # Respaldo: barra de título, World Map, Canales o Menú Escape prueban que el juego SIGUE abierto
                 any_game = (
                     vision_cv.detect_maple_titlebar_cv(bgr) is not None
@@ -8484,30 +8512,258 @@ class MapleCastLiveBoardApp:
         if getattr(self, "_metrics", None) is not None:
             self._metrics.record_incident("esc_menu")
 
+        def _wait_menu_closed(timeout=0.75):
+            end_t = time.time() + timeout
+            cur_r = self.check_escape_menu_on_screen()
+            while cur_r is not None and time.time() < end_t and not self.stop_requested:
+                time.sleep(0.08)
+                cur_r = self.check_escape_menu_on_screen()
+            return cur_r
+
         for attempt in (1, 2, 3):
             if self.stop_requested or rect is None:
                 break
             if attempt == 1:
                 pydirectinput.press("esc")
-                time.sleep(0.28)
+                rect = _wait_menu_closed(0.75)
             elif attempt == 2:
-                # Clic seguro en la barra gris vacía 'MENU' (nunca en Emoticons/Guides/Exit Game) y Esc
+                # Botón [X] blanco en la esquina superior derecha de MENU (nunca pulsa 2.º Esc para no re-abrir)
+                close_x = int(rect[2] - 4)
+                close_y = max(10, int(rect[1] - 16))
+                self._click_and_relock(close_x, close_y)
+                rect = _wait_menu_closed(0.75)
+            else:
+                # Último recurso: clic seguro en la barra gris vacía 'MENU' (nunca en Emoticons/Guides/Exit Game) y Esc
                 safe_x = int(rect[0] + 25)
                 safe_y = max(10, int(rect[1] - 16))
                 self._click_and_relock(safe_x, safe_y)
                 time.sleep(0.08)
                 pydirectinput.press("esc")
-                time.sleep(0.28)
-            else:
-                # Último recurso: botón [X] blanco en la esquina superior derecha de MENU
-                close_x = int(rect[2] - 4)
-                close_y = max(10, int(rect[1] - 16))
-                self._click_and_relock(close_x, close_y)
-                time.sleep(0.24)
-            rect = self.check_escape_menu_on_screen()
+                rect = _wait_menu_closed(0.75)
 
         if not self._mouse_locked and not self.stop_requested:
             self._park_mouse_away_from_channels()
+        return True
+
+    def check_login_screen_on_screen(self):
+        """Detecta la pantalla de Login/desconexión con el botón izquierdo [Log In] (enmascarando nuestra ventana)."""
+        if not CV_VISION or vision_cv is None:
+            return None
+        try:
+            full_img, ox, oy = self._grab_full_screen_for_cv()
+            excl = self._get_own_window_rects(ox, oy)
+            bgr = vision_cv._mask_excluded_rects(vision_cv.to_bgr(full_img), excl)
+            info = vision_cv.detect_login_screen_cv(bgr)
+            if info is None:
+                return None
+            out = dict(info)
+            if out.get("login_btn"):
+                lx, ly = out["login_btn"]
+                out["login_btn"] = (int(ox + lx), int(oy + ly))
+            if out.get("modal_center"):
+                mx, my = out["modal_center"]
+                out["modal_center"] = (int(ox + mx), int(oy + my))
+            return out
+        except Exception:
+            return None
+
+    def _estimate_map_duration_sec(self, ent):
+        """Estima cuánto tarda un mapa (teleport + canales pendientes) con promedios reales de métricas."""
+        metrics = getattr(self, "_metrics", None)
+        avg_tp = 9.0
+        avg_ch = 4.5
+        if metrics is not None:
+            try:
+                tp_list = list(getattr(metrics, "teleport_times", []) or [])
+                if len(tp_list) >= 2:
+                    avg_tp = max(5.0, min(22.0, sum(tp_list) / float(len(tp_list))))
+                ch_list = list(getattr(metrics, "channel_times", []) or [])
+                if len(ch_list) >= 2:
+                    avg_ch = max(2.5, min(14.0, sum(ch_list) / float(len(ch_list))))
+            except Exception:
+                pass
+        cast_set = getattr(ent, "cast_channels", None) or set()
+        pend_chs = [c for c in (getattr(ent, "channels", None) or []) if c not in cast_set]
+        if not pend_chs:
+            pend_chs = list(getattr(ent, "channels", None) or [])
+        return float(avg_tp + max(1, len(pend_chs)) * avg_ch)
+
+    def _handle_relogin_catchup_and_notify(self, lost_sec):
+        """Calcula cuántos mapas habría avanzado el bot durante el DC, los delega por Discord y salta al siguiente."""
+        lost_val = max(1.0, float(lost_sec or 0.0))
+        mins, secs = divmod(int(round(lost_val)), 60)
+        lost_txt = f"{mins}m {secs:02d}s" if mins > 0 else f"{secs}s"
+
+        with self._entries_lock:
+            pending = [
+                e for e in self.entries
+                if e.key not in self._active_visited_keys and e.key not in self._active_deferred_keys
+            ]
+            if not pending:
+                self.log_event(f"🔌 Reconectado tras {lost_txt} (sin mapas pendientes por delegar).")
+                return []
+
+            handoff = []
+            accum = 0.0
+            for e in pending:
+                est = self._estimate_map_duration_sec(e)
+                handoff.append(e)
+                accum += est
+                if accum >= lost_val:
+                    break
+            if lost_val < 8.0 and len(pending) > 1:
+                # Si la reconexión fue ultra rápida (<8s), igual delegar al menos el mapa interrumpido
+                handoff = [pending[0]]
+
+            for e in handoff:
+                self._active_visited_keys.add(e.key)
+                e.status = "Delegado (DC)"
+
+            next_ent = pending[len(handoff)] if len(handoff) < len(pending) else None
+
+        self._relogin_catchup_ts = time.time()
+        self._safe_ui(self.refresh_treeview)
+
+        lines = []
+        for e in handoff:
+            cast_set = getattr(e, "cast_channels", None) or set()
+            pend_chs = [c for c in e.channels if c not in cast_set] or list(e.channels)
+            ch_txt = ", ".join(str(c) for c in pend_chs)
+            lines.append(f"• **{e.label}** (Ch {ch_txt})")
+
+        first_lbl = handoff[0].label
+        last_lbl = handoff[-1].label
+        resume_txt = next_ent.label if next_ent is not None else "Fin de ronda (próximo ciclo)"
+        msg = (
+            f"Se perdió conexión y al volver a entrar pasaron **{lost_txt}**.\n"
+            f"Por favor **casteen manualmente desde `{first_lbl}` hasta `{last_lbl}`** para no perder Frenzy:\n"
+            + "\n".join(lines)
+            + f"\n\n➡️ **El bot continúa automáticamente en:** `{resume_txt}`"
+        )
+        self.log_event(
+            f"🔌 Reconectado ({lost_txt}) -> delegando {len(handoff)} mapa(s) a Discord ({first_lbl} → {last_lbl}); bot sigue en '{resume_txt}'."
+        )
+        self.set_status(
+            f"🔌 DC {lost_txt} -> {first_lbl}..{last_lbl} a Discord · siguiendo en {resume_txt}",
+            "#FFB74D",
+        )
+        if hasattr(self, "_report_error_to_discord"):
+            try:
+                self._report_error_to_discord(
+                    "🔌 Reconexión tras DC — Ayuda de casteo",
+                    msg,
+                    map_label=f"{first_lbl} → {last_lbl}",
+                    action_taken=f"Bot salta al mapa siguiente: {resume_txt}",
+                    phase=f"DC ({lost_txt})",
+                    color=0xF59E0B,
+                    force=True,
+                    cooldown_sec=0,
+                )
+            except Exception:
+                pass
+        if hasattr(self, "_send_voice_alert_async") and getattr(self, "_voice_enabled_cache", False):
+            try:
+                spoken = (
+                    f"Me desconecté y tardé {lost_txt} en volver. "
+                    f"Por favor casteen desde {first_lbl} hasta {last_lbl}. "
+                    f"Yo continúo en {resume_txt}."
+                )
+                self._send_voice_alert_async(spoken, title="🔌 Reconexión tras DC")
+            except Exception:
+                pass
+        return handoff
+
+    def recover_login_screen_if_present(self, force_login_pos=None, has_modal_hint=False, extra_lost_sec=0.0):
+        """Cierra el aviso de conexión perdida, pulsa [Log In] izquierdo, espera carga, activa Familiares
+        y calcula los mapas perdidos para delegarlos por Discord y continuar después de ese rango."""
+        relogin_t0 = time.monotonic()
+        info = self.check_login_screen_on_screen()
+        if info is None and force_login_pos is None:
+            return False
+
+        login_btn = (info.get("login_btn") if info else None) or force_login_pos
+        if login_btn is None:
+            return False
+        has_modal = bool(info.get("has_modal")) if info is not None else bool(has_modal_hint)
+        modal_center = (info.get("modal_center") if info else None) or self._get_safe_game_focus_coords()
+
+        self.log_event("🔌 Desconexión/Login detectado -> cerrando aviso y entrando por [Log In]...")
+        self.set_status("🔌 Reconectando por [Log In]...", "#FFB74D")
+
+        # Paso A: cerrar modal central ("Connection with the game server has been lost.")
+        if has_modal and not self.stop_requested:
+            pyautogui.click(int(modal_center[0]), int(modal_center[1]))
+            time.sleep(0.12)
+            pydirectinput.press("enter")
+            time.sleep(0.65)
+            info_after = self.check_login_screen_on_screen()
+            if info_after is not None and info_after.get("has_modal") and not self.stop_requested:
+                pydirectinput.press("enter")
+                time.sleep(0.65)
+            if info_after is not None and info_after.get("login_btn"):
+                login_btn = info_after["login_btn"]
+
+        if self.stop_requested:
+            return False
+
+        # Paso B: pulsar el botón cian [Log In] debajo del personaje (izquierda)
+        pyautogui.moveTo(int(login_btn[0]), int(login_btn[1]), duration=0.08)
+        pyautogui.click(int(login_btn[0]), int(login_btn[1]))
+        self._park_mouse_away_from_channels()
+        time.sleep(1.30)
+
+        still_login = self.check_login_screen_on_screen()
+        if still_login is not None and not self.stop_requested:
+            btn2 = still_login.get("login_btn") or login_btn
+            pyautogui.moveTo(int(btn2[0]), int(btn2[1]), duration=0.08)
+            pyautogui.click(int(btn2[0]), int(btn2[1]))
+            self._park_mouse_away_from_channels()
+            time.sleep(1.10)
+
+        # Paso C: esperar carga completa dentro del juego (hasta 25s)
+        deadline = time.time() + 25.0
+        entered = False
+        while time.time() < deadline and not self.stop_requested:
+            if (
+                self.check_login_screen_on_screen() is None
+                and (
+                    self.detect_game_viewport_live() is not None
+                    or self._locate_familiar_icon_live() is not None
+                )
+            ):
+                entered = True
+                break
+            time.sleep(0.80)
+
+        if not entered or self.stop_requested:
+            self.log_event("⚠️ Reconexión [Log In] no terminó de cargar en 25s.")
+            self.set_status("⚠️ No cargó tras [Log In] (reintentará).", "#FBBF24")
+            return False
+
+        time.sleep(1.80)
+
+        # Paso D: limpiar ubicación previa y verificar/activar Familiares (sin apagar con F8 si ya están activos)
+        self.current_map_key = None
+        self.current_map_label = ""
+        self.current_channel = None
+        self.update_memory_badge()
+
+        fam = self._locate_familiar_icon_live()
+        if fam is None and not self.stop_requested:
+            time.sleep(0.25)
+            fam = self._locate_familiar_icon_live()
+        if fam is not None:
+            self.log_event("🐾 Familiares ya activos tras reconexión.")
+            self.set_status("✅ Reconectado · Familiares activos.", "#34D399")
+        else:
+            self.log_event("🐾 Familiares inactivos tras reconexión -> recargando/activando...")
+            self.recharge_familiars_f7(reason="relogin")
+
+        lost_sec = max(1.0, (time.monotonic() - relogin_t0) + max(0.0, float(extra_lost_sec or 0.0)))
+        self._last_relogin_lost_sec = lost_sec
+        if getattr(self, "is_running", False) and not self.stop_requested:
+            self._handle_relogin_catchup_and_notify(lost_sec)
+
         return True
 
     def revive_if_dead(self, force_pos=None, force_revive=False):
@@ -8830,12 +9086,9 @@ class MapleCastLiveBoardApp:
                 self._close_channel_dialog_clean()
             if not self.stop_requested:
                 self.dismiss_escape_menu_if_open(context=context)
-            if not self.stop_requested:
-                pydirectinput.press("esc")
-                time.sleep(0.16)
             if not self.stop_requested and self._is_world_map_search_open():
                 pydirectinput.press("esc")
-                time.sleep(0.16)
+                time.sleep(0.35)
             if not self.stop_requested:
                 self.dismiss_escape_menu_if_open(context=f"{context}_after_esc")
             if not self.stop_requested:
@@ -8891,6 +9144,9 @@ class MapleCastLiveBoardApp:
         already_retry_done = False
         ai_sug_term_conf = 0.0
 
+        # Si cayó a pantalla de Login/desconexión antes de abrir World Map, volver a entrar primero
+        if self.recover_login_screen_if_present():
+            return False
         # Si ya está muerto antes de abrir World Map, revivir primero
         self.revive_if_dead()
         # Cerrar cualquier panel [Go Now] residual para que no secuestre el nuevo mapa
@@ -9113,6 +9369,30 @@ class MapleCastLiveBoardApp:
                             found = True
             except Exception as e:
                 self.log_event(f"🤖 Error consultando IA para SEARCH '{display_name}': {e}")
+
+        if not found and effective_term != search_term and search_term and not self.stop_requested:
+            # Si el término de memoria/catálogo falló en SEARCH, invalidarlo y reintentar con el nombre real de la web
+            if rmem is not None and hasattr(rmem, "invalidate_search_term"):
+                rmem.invalidate_search_term(base_key, effective_term)
+            self.log_event(
+                f"🔄 '{effective_term}' sin resultado -> invalidando memoria y reintentando con término web '{search_term}'..."
+            )
+            if self._is_world_map_search_open():
+                self._prepare_clipboard_for_remote_paste(search_term)
+                pyautogui.click(focus_x, focus_y)
+                time.sleep(0.25)
+                self._clear_and_paste_search(search_x, search_y, text_to_copy=None, thorough_clear=True)
+                if self._wait_for_search_result_row(timeout=1.8):
+                    effective_term = search_term
+                    used_term = search_term
+                    found = True
+                elif not self.stop_requested and self._is_world_map_search_open():
+                    self._type_search_directinput(search_x, search_y, search_term)
+                    used_direct_type = True
+                    if self._wait_for_search_result_row(timeout=1.8):
+                        effective_term = search_term
+                        used_term = search_term
+                        found = True
 
         if not found:
             self._last_teleport_error = f"No se encontró resultado verde en SEARCH para '{effective_term}' (tras Ctrl+V y escritura directa)."
@@ -9778,6 +10058,11 @@ class MapleCastLiveBoardApp:
                 time.sleep(0.18)
                 return "CLOSED_ESC_MENU"
 
+            if state == "LOGIN_SCREEN":
+                if self.recover_login_screen_if_present():
+                    return "RELOGGED"
+                return "LOGIN_SCREEN"
+
             if state == "WORLD_MAP_OPEN" and context.startswith("channel"):
                 pydirectinput.press("esc")
                 time.sleep(0.20)
@@ -9798,6 +10083,8 @@ class MapleCastLiveBoardApp:
                         return "DEAD"
                     if ai_pop == "GO_NOW":
                         return "RECOVERED_MAP"
+                    if ai_pop == "RELOGGED":
+                        return "RELOGGED"
                     if ai_pop in ("ANTI_BOT", "DISCONNECT", "PAUSE_HUMAN"):
                         return ai_pop
                 if pos is not None:
@@ -9806,9 +10093,21 @@ class MapleCastLiveBoardApp:
                     self._click_and_relock(abs_x, abs_y)
                     time.sleep(0.18)
                 pydirectinput.press("enter")
-                time.sleep(0.15)
-                pydirectinput.press("esc")
-                time.sleep(0.18)
+                time.sleep(0.30)
+                still_blocking = False
+                if self.check_escape_menu_on_screen() is not None:
+                    self.dismiss_escape_menu_if_open(context=f"{context}_popup")
+                elif CV_VISION and vision_cv is not None:
+                    try:
+                        with mss.MSS() as sct:
+                            shot2 = sct.grab(scan_box)
+                            game_img2 = Image.frombytes("RGB", shot2.size, shot2.bgra, "raw", "BGRX")
+                        still_blocking = vision_cv.detect_blocking_popup_cv(game_img2) is not None
+                    except Exception:
+                        still_blocking = False
+                if still_blocking and not self.stop_requested:
+                    pydirectinput.press("esc")
+                    time.sleep(0.22)
                 return "CLEARED_POPUP"
 
             if state == "GAMEPLAY" and save_on_unknown and self._ai_is_active():
@@ -9820,6 +10119,8 @@ class MapleCastLiveBoardApp:
                     return "DEAD"
                 if ai_pop == "GO_NOW":
                     return "RECOVERED_MAP"
+                if ai_pop == "RELOGGED":
+                    return "RELOGGED"
                 if ai_pop == "DISMISSED":
                     return "CLEARED_POPUP"
                 if ai_pop in ("ANTI_BOT", "DISCONNECT"):
@@ -9966,10 +10267,18 @@ class MapleCastLiveBoardApp:
         if cancel_btn is not None:
             cnx, cny = cancel_btn
             self._click_and_relock(cnx, cny)
-            time.sleep(0.22)
+            end_c = time.time() + 0.65
+            while time.time() < end_c and not self.stop_requested:
+                if self.detect_active_channel_in_grid() is None:
+                    break
+                time.sleep(0.06)
         if not self.stop_requested and self.detect_active_channel_in_grid() is not None:
             pydirectinput.press("esc")
-            time.sleep(0.28)
+            end_e = time.time() + 0.55
+            while time.time() < end_e and not self.stop_requested:
+                if self.detect_active_channel_in_grid() is None:
+                    break
+                time.sleep(0.06)
         self.dismiss_escape_menu_if_open(context="after_close_ch")
 
     def _select_channel_in_dialog(self, cur_ch, t_ch):
@@ -10233,7 +10542,7 @@ class MapleCastLiveBoardApp:
                         diag = self.diagnose_and_recover_screen(
                             context="channel_open", target_label=self.current_map_label or "", save_on_unknown=True,
                         )
-                        if diag == "DEAD":
+                        if diag == "DEAD" or diag == "RELOGGED":
                             return "DEAD"
                         if diag in ("RECOVERED_MAP", "RECOVERED_CONFIRM", "CLOSED_WORLD_MAP", "CLOSED_ESC_MENU", "CLEARED_POPUP") and cc_attempt < 3:
                             continue
@@ -10306,7 +10615,7 @@ class MapleCastLiveBoardApp:
                             context="channel_retry", target_label=self.current_map_label or "",
                             save_on_unknown=(cc_attempt == 3),
                         )
-                        if diag_r == "DEAD" or _revived_or_in_town():
+                        if diag_r == "DEAD" or diag_r == "RELOGGED" or _revived_or_in_town():
                             return "DEAD"
                         last_seen_ch = actual_ch
                         self.log_event(
@@ -10767,6 +11076,74 @@ class MapleCastLiveBoardApp:
         self.log_event(msg + (f" [{reason}]" if reason != "auto" else ""))
         self.set_status(msg, "#E879F9")
         return True
+
+    def _locate_town_buff_f6_live(self):
+        """Busca el buff de ciudad (F6) SOLO en la barra de buffs superior derecha (nunca en el teclado)."""
+        if not CV_VISION or vision_cv is None:
+            return None
+        try:
+            full_img, fx0, fy0 = self._grab_full_screen_for_cv()
+            excl = self._get_own_window_rects(fx0, fy0)
+            bgr = vision_cv._mask_excluded_rects(vision_cv.to_bgr(full_img), excl)
+            info = vision_cv.detect_town_buff_f6_cv(bgr, region=None)
+            if info is None:
+                vp = vision_cv.detect_game_viewport_cv(bgr)
+                if vp is not None and vp.get("rect"):
+                    gx, gy, gw, gh = [int(v) for v in vp["rect"]]
+                    info = vision_cv.detect_town_buff_f6_cv(bgr, region=(gx, gy, gx + gw, gy + gh))
+            if info and info.get("box"):
+                bx, by, bw, bh = info["box"]
+                info["box"] = (int(fx0 + bx), int(fy0 + by), int(bw), int(bh))
+            return info
+        except Exception:
+            return None
+
+    def check_and_activate_town_buff_f6(self):
+        """Al llegar a ciudad tras castear, verifica si el buff F6 está activo arriba a la derecha; si no, pulsa F6."""
+        if not getattr(self, "_auto_town_buff_f6_cache", True) or self.stop_requested:
+            return False
+
+        buff_k = self._get_keybind("_town_buff_f6_key_cache", "f6")
+        buff_lbl = buff_k.upper()
+
+        info = self._locate_town_buff_f6_live()
+        if info is None and not self.stop_requested:
+            time.sleep(0.22)
+            info = self._locate_town_buff_f6_live()
+        if info is not None:
+            self.log_event(f"✨ Buff Ciudad ({buff_lbl}) ya activo arriba a la derecha -> sin pulsar {buff_lbl}.")
+            return True
+
+        # Confirmar visibilidad del juego antes de pulsar F6
+        game_visible = True
+        if CV_VISION and vision_cv is not None:
+            try:
+                full_img, fx0, fy0 = self._grab_full_screen_for_cv()
+                excl = self._get_own_window_rects(fx0, fy0)
+                bgr = vision_cv._mask_excluded_rects(vision_cv.to_bgr(full_img), excl)
+                game_visible = (
+                    vision_cv.detect_game_viewport_cv(bgr) is not None
+                    or vision_cv.detect_maple_titlebar_cv(bgr) is not None
+                )
+            except Exception:
+                game_visible = True
+        if not game_visible:
+            self.log_event(f"✨ Juego no visible al comprobar Buff Ciudad ({buff_lbl}) -> omitido.")
+            return False
+
+        self.dismiss_escape_menu_if_open(context="town_buff_f6")
+        fx, fy = self._get_safe_game_focus_coords()
+        pyautogui.click(fx, fy)
+        time.sleep(0.10)
+        pydirectinput.press(buff_k)
+        time.sleep(0.65)
+        after = self._locate_town_buff_f6_live()
+        if after is not None:
+            self.log_event(f"✨ Buff Ciudad ({buff_lbl}) activado y confirmado arriba a la derecha.")
+            self.set_status(f"✨ Buff Ciudad ({buff_lbl}) activado.", "#34D399")
+            return True
+        self.log_event(f"⚠️ Se pulsó {buff_lbl} en ciudad pero no apareció el buff arriba a la derecha.")
+        return False
 
     def trigger_manual_familiar_recharge(self):
         if self.is_running:
@@ -11332,12 +11709,16 @@ class MapleCastLiveBoardApp:
             else:
                 self.set_status(f"📋 Copiando desde app: {ent.label} ({search_term})...", "#00E5FF")
             ok_map = self.teleport_to_map(search_term, ent.label, already_copied_in_remote=False)
+            if ent.status == "Delegado (DC)" and ent.key in self._active_visited_keys:
+                return "RELOGGED"
             if not ok_map and not self.stop_requested:
                 if self._is_already_in_target_map(ent.key, ent.label):
                     ok_map = True
                 else:
                     self.log_event(f"🔁 Reintentando teleport a {ent.label} ({search_term})...")
                     ok_map = self.teleport_to_map(search_term, ent.label, already_copied_in_remote=False)
+                    if ent.status == "Delegado (DC)" and ent.key in self._active_visited_keys:
+                        return "RELOGGED"
             if getattr(self, "_metrics", None) is not None and not self.stop_requested:
                 self._metrics.record_teleport(ent.key, ent.label, bool(ok_map), time.time() - tp_t0)
             if ok_map:
@@ -11437,6 +11818,8 @@ class MapleCastLiveBoardApp:
             else:
                 res_ch = self.navigate_and_cast_channel(ch)
             if res_ch == "DEAD":
+                if ent.status == "Delegado (DC)" and ent.key in self._active_visited_keys:
+                    return "RELOGGED"
                 death_retries += 1
                 if death_retries <= 2 and not self.stop_requested:
                     self.log_event(f"💀 Muerte en {ent.label} (Ch {ch}) -> volviendo al mismo mapa para recastear (intento {death_retries}/2)...")
@@ -11691,6 +12074,10 @@ class MapleCastLiveBoardApp:
                         break
                     if outcome == "SKIPPED":
                         continue
+                    if outcome == "RELOGGED":
+                        consecutive_map_errors = 0
+                        consecutive_channel_errors = 0
+                        continue
                     if outcome == "OK":
                         consecutive_map_errors = 0
                         consecutive_channel_errors = 0
@@ -11860,6 +12247,8 @@ class MapleCastLiveBoardApp:
 
                     if visited_count > 0 and self._return_town_cache:
                         self.return_to_town_key1()
+                        if not self.stop_requested:
+                            self.check_and_activate_town_buff_f6()
                     if not self.stop_requested and self._is_familiar_recharge_due():
                         self.recharge_familiars_f7(reason="auto")
                     if visited_count > 0:
