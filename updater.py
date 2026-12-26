@@ -35,8 +35,10 @@ PROTECTED_FILES = {
     "license_state.json",
 }
 
+DEFAULT_UPDATE_SOURCE = "https://raw.githubusercontent.com/Cares310/maplecast-updates/main/"
+
 DEFAULT_UPDATE_CONFIG = {
-    "source": "",
+    "source": DEFAULT_UPDATE_SOURCE,
     "auto_check_on_start": True,
 }
 
@@ -68,6 +70,8 @@ def load_update_config(app_dir):
                 cfg.update(data)
         except Exception:
             pass
+    if not str(cfg.get("source") or "").strip():
+        cfg["source"] = DEFAULT_UPDATE_SOURCE
     return cfg
 
 
