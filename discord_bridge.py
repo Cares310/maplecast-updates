@@ -25,8 +25,11 @@ def _build_multipart_payload(
     filename="screen.jpg",
     audio_bytes=None,
     audio_filename="maplecast_voice.mp3",
+    file_bytes=None,
+    file_name="soporte.zip",
+    file_content_type="application/zip",
 ):
-    """Construye cuerpo multipart/form-data válido para Discord (payload_json + imagen/audio)."""
+    """Construye cuerpo multipart/form-data válido para Discord (payload_json + imagen/audio/archivo)."""
     boundary = f"----MapleCastBoundary{uuid.uuid4().hex}"
     chunks = []
     json_bytes = json.dumps(payload_dict, ensure_ascii=False).encode("utf-8")
@@ -50,6 +53,14 @@ def _build_multipart_payload(
         chunks.append(f'Content-Disposition: form-data; name="files[{file_idx}]"; filename="{audio_filename}"\r\n'.encode("utf-8"))
         chunks.append(b"Content-Type: audio/mpeg\r\n\r\n")
         chunks.append(bytes(audio_bytes))
+        chunks.append(b"\r\n")
+        file_idx += 1
+
+    if file_bytes:
+        chunks.append(f"--{boundary}\r\n".encode("ascii"))
+        chunks.append(f'Content-Disposition: form-data; name="files[{file_idx}]"; filename="{file_name}"\r\n'.encode("utf-8"))
+        chunks.append(f"Content-Type: {file_content_type}\r\n\r\n".encode("ascii"))
+        chunks.append(bytes(file_bytes))
         chunks.append(b"\r\n")
 
     chunks.append(f"--{boundary}--\r\n".encode("ascii"))
@@ -92,10 +103,13 @@ def send_discord_webhook(
     image_bytes=None,
     audio_bytes=None,
     audio_filename="maplecast_voice.mp3",
+    file_bytes=None,
+    file_name="soporte.zip",
+    file_content_type="application/zip",
     footer="Soni3Laws · MaxiV Studio",
     timeout=10,
 ):
-    """Envía una alerta/embed (con captura JPEG y/o audio MP3 opcional) a un Discord Webhook."""
+    """Envía una alerta/embed (con captura JPEG, audio MP3 y/o archivo adjunto opcional) a un Discord Webhook."""
     url = str(webhook_url or "").strip()
     if not is_valid_discord_webhook(url):
         return (False, "URL de Webhook Discord inválida")
@@ -104,13 +118,16 @@ def send_discord_webhook(
     payload = {"username": "Soni3Laws", "embeds": [embed]}
 
     try:
-        if image_bytes or audio_bytes:
+        if image_bytes or audio_bytes or file_bytes:
             body, ctype = _build_multipart_payload(
                 payload,
                 image_bytes=image_bytes,
                 filename="screen.jpg",
                 audio_bytes=audio_bytes,
                 audio_filename=audio_filename,
+                file_bytes=file_bytes,
+                file_name=file_name,
+                file_content_type=file_content_type,
             )
         else:
             body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -141,9 +158,12 @@ def send_discord_channel_message(
     image_bytes=None,
     audio_bytes=None,
     audio_filename="maplecast_voice.mp3",
+    file_bytes=None,
+    file_name="soporte.zip",
+    file_content_type="application/zip",
     timeout=10,
 ):
-    """Envía un mensaje (con embed, foto JPEG y/o audio MP3) usando Discord Bot REST API v10."""
+    """Envía un mensaje (con embed, foto JPEG, audio MP3 y/o archivo adjunto) usando Discord Bot REST API v10."""
     token = str(bot_token or "").strip()
     cid = str(channel_id or "").strip()
     if not token or not cid:
@@ -161,13 +181,16 @@ def send_discord_channel_message(
 
     headers = {"Authorization": f"Bot {token}", "User-Agent": USER_AGENT}
     try:
-        if image_bytes or audio_bytes:
+        if image_bytes or audio_bytes or file_bytes:
             body, ctype = _build_multipart_payload(
                 payload,
                 image_bytes=image_bytes,
                 filename="screen.jpg",
                 audio_bytes=audio_bytes,
                 audio_filename=audio_filename,
+                file_bytes=file_bytes,
+                file_name=file_name,
+                file_content_type=file_content_type,
             )
         else:
             body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -189,10 +212,13 @@ class DiscordRemoteBot:
     COMMANDS_HELP = (
         "**Comandos disponibles:**\n"
         "`!estado` — Estado en vivo (mapa, canal, FSR, ronda)\n"
+        "`!resumen` — Tarjeta compacta multi-PC (equipo, cuenta, ronda, FSR)\n"
         "`!foto` — Captura actual del juego/pantalla\n"
+        "`!chequeo` — Autodiagnóstico rápido (puente web, juego, calibración, teclas)\n"
         "`!metricas` — Métricas completas con gráfico, errores y reglas aprendidas\n"
         "`!errores` — Últimos errores detectados y soluciones aplicadas\n"
         "`!aprendizaje` — Reglas aprendidas para evitar repetir fallos\n"
+        "`!actualizar` — Comprobar nueva versión (`!actualizar si` para instalar)\n"
         "`!pausar` — Detiene el bot de forma segura\n"
         "`!terminar` — Termina la ronda actual, vuelve a ciudad y se detiene\n"
         "`!reanudar` — Inicia / reanuda el recorrido\n"
@@ -255,10 +281,26 @@ class DiscordRemoteBot:
 
     def process_message_text(self, text):
         """Procesa un texto de comando Discord y devuelve (reply_text, include_photo)."""
-        cmd = str(text or "").strip().lower().split()[0] if str(text or "").strip() else ""
+        parts = str(text or "").strip().split()
+        cmd = parts[0].lower() if parts else ""
+        arg = " ".join(parts[1:]).strip().lower() if len(parts) > 1 else ""
         if cmd in ("!estado", "!status"):
             fn = self.callbacks.get("status")
             return (fn() if fn else "Sin datos de estado.", False)
+        if cmd in ("!resumen", "!summary"):
+            fn = self.callbacks.get("summary")
+            return (fn() if fn else "Sin resumen disponible.", False)
+        if cmd in ("!chequeo", "!diag", "!diagnostico"):
+            fn = self.callbacks.get("diagnostic")
+            return (fn() if fn else "Autodiagnóstico no disponible.", False)
+        if cmd in ("!actualizar", "!update"):
+            fn = self.callbacks.get("update")
+            if not fn:
+                return ("Actualizador no disponible.", False)
+            try:
+                return (fn(arg), False)
+            except TypeError:
+                return (fn(), False)
         if cmd in ("!foto", "!screen"):
             fn = self.callbacks.get("status")
             return (fn() if fn else "Captura actual:", True)

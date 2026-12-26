@@ -1,9 +1,12 @@
 {
-  "version": "1.2.1",
+  "version": "1.2.2",
   "released_at": "2026-12-26",
-  "notes": "Soni3Laws v1.2.1: corrección del falso positivo \"Juego no visible\" de Guardián 24/7 en mapas o ciudades luminosas (ej. Ludibrium) o cuando otra ventana tapa las barras HP/MP, respaldo de detección por íconos exclusivos del HUD (Familiares, Buff Ciudad F6 y FSR), y URL oficial de GitHub por defecto integrada en el actualizador automático.",
+  "notes": "Soni3Laws v1.2.2: Tampermonkey v5.7 con auto-actualización (@updateURL/@downloadURL), tests automáticos integrados en build_exe.py, Chequeo rápido (app y !chequeo), actualizaciones remotas desde Discord (!actualizar / !actualizar si), etiqueta multi-PC + !resumen, pausa programada en ciudad, Watchdog anti-cierre, Asistente inicial de 3 pasos (Wizard), envío de soporte sanitizado (.zip) a Discord en 1 clic, y modularización interna.",
   "files": [
     "app_live_board.py",
+    "support_tools.py",
+    "bridge_parser.py",
+    "ui_theme_widgets.py",
     "vision_cv.py",
     "map_memory.py",
     "map_catalog.json",
@@ -23,6 +26,6 @@
     "assets/town_buff_f6.png"
   ],
   "exe_file": "Soni3Laws.exe",
-  "exe_url": "https://github.com/Cares310/maplecast-updates/releases/download/v1.2.1/Soni3Laws.exe",
-  "exe_sha256": "bb5fcbcf10dc93eaeed22829fc9b432ba3518fed6930393e50539553d4ba3039"
+  "exe_url": "https://github.com/Cares310/maplecast-updates/releases/download/v1.2.2/Soni3Laws.exe",
+  "exe_sha256": "01caa0b96a007286b6273b5743ea374fba508f094a23f988333acce49fac5d6b"
 }

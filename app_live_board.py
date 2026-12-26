@@ -33,6 +33,37 @@ import zipfile
 import platform
 from http.server import HTTPServer, ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
+from support_tools import (
+    _normalize_keybind,
+    _sanitize_support_config,
+    build_support_bundle_zip,
+    build_support_zip_bytes,
+    send_support_bundle_to_discord,
+    _parse_bridge_version,
+    parse_interval_seconds,
+    parse_hhmm,
+    is_time_in_pause_window,
+)
+from bridge_parser import (
+    sort_channels_nearest,
+    _normalize_fsr_channels,
+    LiveMapEntry,
+    _clean_bridge_map_name,
+    build_map_search_term,
+    plan_ordered_route,
+    _parse_worker_slot,
+    _list_bridge_worker_names,
+    _select_bridge_worker,
+    parse_live_bridge_payload,
+    extract_fsr_summary_from_payload,
+    merge_live_rows_ordered,
+)
+from ui_theme_widgets import (
+    UI_THEMES,
+    LiveMapTableCanvas,
+    OnboardingWizardDialog,
+    _lerp_hex as _ui_lerp_hex,
+)
 import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
 
@@ -129,20 +160,6 @@ def _enable_windows_dpi_awareness():
         pass
 
 
-def _normalize_keybind(raw, default):
-    val = str(raw or "").strip().lower()
-    if val in ("",):
-        return default
-    aliases = {
-        "espacio": "space",
-        "spacebar": "space",
-        "intro": "enter",
-        "return": "enter",
-        "escape": "esc",
-    }
-    return aliases.get(val, val)
-
-
 if getattr(sys, "frozen", False):
     DATA_DIR = os.path.dirname(os.path.abspath(sys.executable))
     BUNDLE_DIR = getattr(sys, "_MEIPASS", DATA_DIR)
@@ -175,355 +192,17 @@ FSR_LOGO_PNG = _resolve_bundle_path("assets", "fsr_logo.png")
 SKULL_ICON_PNG = _resolve_bundle_path("assets", "skull_icon.png")
 
 
-def _sanitize_support_config(raw_cfg):
-    """Enmascara tokens, webhooks y claves sensibles dejando intactos los keybinds de juego."""
-    if not isinstance(raw_cfg, dict):
-        return {}
-    explicit_secret_keys = {
-        "discord_webhook",
-        "discord_bot_token",
-        "discord_channel_id",
-        "license_key",
-        "ai_api_key",
-        "telegram_bot_token",
-        "telegram_chat_id",
-        "voice_stt_api_key",
-    }
-    secret_tokens = ("token", "secret", "webhook", "password", "api_key", "apikey")
-    out = {}
-    for k, v in raw_cfg.items():
-        kl = str(k).lower()
-        is_secret = (kl in explicit_secret_keys) or any(t in kl for t in secret_tokens)
-        out[k] = "[REDACTED]" if (is_secret and v not in ("", None)) else v
-    return out
-
-
-def build_support_bundle_zip(data_dir, output_zip_path, app_version="1.1.0", hwid="", theme="dark", cv_ok=False):
-    """Empaqueta logs, diagnósticos recientes y config sanitizada en un .zip sin secretos ni licencias."""
-    os.makedirs(os.path.dirname(os.path.abspath(output_zip_path)) or ".", exist_ok=True)
-    added = []
-    with zipfile.ZipFile(output_zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-        sys_info = {
-            "app_version": app_version,
-            "frozen": bool(getattr(sys, "frozen", False)),
-            "python": sys.version.split()[0],
-            "os": platform.platform(),
-            "cv_available": bool(cv_ok),
-            "theme": str(theme or "dark"),
-            "hwid": str(hwid or ""),
-            "exported_at": time.strftime("%Y-%m-%d %H:%M:%S"),
-        }
-        zf.writestr("system_info.json", json.dumps(sys_info, indent=2, ensure_ascii=False))
-        added.append("system_info.json")
-
-        cfg_path = os.path.join(data_dir, "live_board_config.json")
-        if os.path.exists(cfg_path):
-            try:
-                with open(cfg_path, "r", encoding="utf-8") as f:
-                    raw_cfg = json.load(f)
-                zf.writestr(
-                    "live_board_config_sanitized.json",
-                    json.dumps(_sanitize_support_config(raw_cfg), indent=2, ensure_ascii=False),
-                )
-                added.append("live_board_config_sanitized.json")
-            except Exception as e:
-                zf.writestr("live_board_config_sanitized.json", json.dumps({"error": str(e)}))
-
-        log_path = os.path.join(data_dir, "live_board.log")
-        if os.path.exists(log_path):
-            try:
-                with open(log_path, "rb") as f:
-                    data = f.read()
-                if len(data) > 256000:
-                    data = data[-256000:]
-                zf.writestr("live_board.log", data)
-                added.append("live_board.log")
-            except Exception:
-                pass
-
-        for fname in ("map_route_memory.json", "metrics_history.json"):
-            fpath = os.path.join(data_dir, fname)
-            if os.path.exists(fpath):
-                try:
-                    zf.write(fpath, arcname=fname)
-                    added.append(fname)
-                except Exception:
-                    pass
-
-        dbg_dir = os.path.join(data_dir, "debug_cv")
-        if os.path.isdir(dbg_dir):
-            imgs = [
-                os.path.join(dbg_dir, fn)
-                for fn in os.listdir(dbg_dir)
-                if fn.lower().endswith((".jpg", ".jpeg", ".png"))
-            ]
-            imgs.sort(key=lambda p: os.path.getmtime(p), reverse=True)
-            for img_p in imgs[:6]:
-                try:
-                    arc = f"debug_cv/{os.path.basename(img_p)}"
-                    zf.write(img_p, arcname=arc)
-                    added.append(arc)
-                except Exception:
-                    pass
-    return added
 LIVE_BRIDGE_PORT = 8766
 LIVE_REFRESH_INTERVAL_SEC = 15.0
 # Datos de la web con más de 2 min sin actualizarse ya no se consideran "en vivo"
 BRIDGE_STALE_SEC = 120.0
 BRIDGE_CMD_TTL_SEC = 180.0
 APP_NAME = "Soni3Laws"
-APP_VERSION = "1.2.1"
+APP_VERSION = "1.2.2"
 REQUIRED_USERSCRIPT_MIN_VER = (5, 6)
 PRIORITY_WATCH_ROUNDS = 2
 MAX_CONSECUTIVE_ABORTED_ROUNDS = 3
 GAME_RETURN_MAX_WAIT_SEC = 1800.0
-
-UI_THEMES = {
-    "dark": {
-        "BG": "#0B0E14",
-        "CARD": "#121620",
-        "CARD_ALT": "#181E2B",
-        "TAB_BG": "#0F131C",
-        "TAB_ACTIVE_BG": "#1B2130",
-        "BORDER": "#222B3B",
-        "BORDER_HI": "#313E54",
-        "DIVIDER": "#1B2230",
-        "INPUT_BG": "#0E121A",
-        "INPUT_BD": "#293447",
-        "TEXT": "#F1F5F9",
-        "SEC": "#9AA6B8",
-        "MUTED": "#64748B",
-        "BRAND": "#E8C476",
-        "ACCENT": "#E8C476",
-        "SELECT_BG": "#192A42",
-        "SELECT_FG": "#FFFFFF",
-        "HEADING_BG": "#151B27",
-        "HEADING_HOVER": "#1E2636",
-        "CHART_BG": "#0D1119",
-        "TRACK_BG": "#1A2232",
-        "AXIS_COL": "#283447",
-        "SCROLL_BG": "#253042",
-        "SCROLL_HOVER": "#374762",
-        "BTN_BG": "#19202D",
-        "BTN_FG": "#E2E8F0",
-        "BTN_HOVER": "#232D3F",
-        "BTN_BD": "#2B364A",
-        "BLUE_BG": "#1D4ED8",
-        "BLUE_FG": "#FFFFFF",
-        "BLUE_HOVER": "#2563EB",
-        "BLUE_BD": "#3B82F6",
-        "VIOLET_BG": "#261838",
-        "VIOLET_FG": "#E879F9",
-        "VIOLET_HOVER": "#35214E",
-        "VIOLET_BD": "#743DA8",
-        "EMERALD_BG": "#0D2920",
-        "EMERALD_FG": "#34D399",
-        "EMERALD_BD": "#1D664B",
-        "AMBER_BG": "#291F0D",
-        "AMBER_FG": "#E8C476",
-        "AMBER_BD": "#665021",
-        "BLUE_PILL_BG": "#102138",
-        "BLUE_PILL_FG": "#60A5FA",
-        "BLUE_PILL_BD": "#234673",
-        "RED_BTN_BG": "#2B1418",
-        "RED_BTN_FG": "#FCA5A5",
-        "RED_BTN_HOVER": "#3C1B22",
-        "RED_BTN_BD": "#5C262F",
-        "TEAL_BTN_BG": "#0D241F",
-        "TEAL_BTN_FG": "#2DD4BF",
-        "TEAL_BTN_HOVER": "#13352E",
-        "TEAL_BTN_BD": "#1E4F44",
-        "INDIGO_BTN_BG": "#19203D",
-        "INDIGO_BTN_FG": "#A5B4FC",
-        "INDIGO_BTN_HOVER": "#232D54",
-        "INDIGO_BTN_BD": "#39437A",
-        "CTA_IDLE_BG": "#16A368",
-        "CTA_IDLE_FG": "#FFFFFF",
-        "CTA_IDLE_HOVER": "#1DB878",
-        "CTA_IDLE_BD": "#22C57E",
-        "CTA_RUN_BG": "#DC2626",
-        "CTA_RUN_FG": "#FFFFFF",
-        "CTA_RUN_HOVER": "#EF4444",
-        "CTA_RUN_BD": "#F87171",
-        "IDLE_PILL_BG": "#181E2B",
-        "IDLE_PILL_FG": "#94A3B8",
-        "IDLE_PILL_BD": "#2B364A",
-        "CHECK_SELECT": "#141B27",
-        "STATUS_FG": "#8896AA",
-        "INFO_FG": "#60A5FA",
-        "OK_FG": "#34D399",
-        "WARN_FG": "#E8C476",
-        "ERR_FG": "#F87171",
-        "FSR_FG": "#FB923C",
-        "DWM_DARK": 1,
-        "DWM_CAPTION": 0x00140E0B,
-        "TAGS": {
-            "pendiente": ("#121620", "#CBD5E1"),
-            "proximo": ("#102036", "#60A5FA"),
-            "en_curso": ("#2E2311", "#E8C476"),
-            "casteado": ("#0D2920", "#34D399"),
-            "fsr": ("#301B10", "#FB923C"),
-            "alerta": ("#33141B", "#FDA4AF"),
-            "error": ("#321418", "#F87171"),
-            "expirado": ("#2E1C0F", "#FB923C"),
-        },
-        "TABLE_ROW_STYLES": {
-            # (row_bg, row_fg, divider_col, pill_bg, pill_bd, pill_fg)
-            "casteado":  ("#122D28", "#5CE1A8", "#1C4039", "#194238", "#2D6E5C", "#6EE7B7"),
-            "en_curso":  ("#362A16", "#E5BE73", "#4F3D1E", "#4A391C", "#8C6B2C", "#F6D58E"),
-            "error":     ("#381E24", "#F29B9B", "#542B34", "#4F262E", "#8A3B48", "#FCA5A5"),
-            "alerta":    ("#381E24", "#FDA4AF", "#542B34", "#4F262E", "#8A3B48", "#FDA4AF"),
-            "fsr":       ("#362014", "#FB923C", "#52301D", "#4D2B17", "#9A4E22", "#FDBA74"),
-            "proximo":   ("#102138", "#60A5FA", "#1B3554", "#163052", "#2D5A8E", "#93C5FD"),
-            "expirado":  ("#301D10", "#FB923C", "#4A2C18", "#472915", "#8A4D22", "#FDBA74"),
-            "pendiente": ("#121620", "#CBD5E1", "#1E2636", "#1C2333", "#2F3B52", "#94A3B8"),
-        },
-        "METRIC_WARN_BG": "#30151B",
-        "METRIC_WARN_FG": "#FDA4AF",
-        "KPI_ACCENTS": {
-            "rounds": "#E8C476", "channels": "#34D399", "maps": "#2DD4BF", "speed": "#38BDF8",
-            "fsr": "#FB923C", "ocr": "#A78BFA", "incidents": "#E8C476", "session": "#38BDF8",
-        },
-    },
-    "light": {
-        "BG": "#F5F6FA",
-        "CARD": "#FFFFFF",
-        "CARD_ALT": "#F8F9FC",
-        "TAB_BG": "#EAECEF",
-        "TAB_ACTIVE_BG": "#FFFFFF",
-        "BORDER": "#DFE4EE",
-        "BORDER_HI": "#C4CDD9",
-        "DIVIDER": "#ECEFF5",
-        "INPUT_BG": "#FFFFFF",
-        "INPUT_BD": "#D5DCE8",
-        "TEXT": "#0F172A",
-        "SEC": "#475569",
-        "MUTED": "#64748B",
-        "BRAND": "#9A6B16",
-        "ACCENT": "#B88322",
-        "SELECT_BG": "#DBEAFE",
-        "SELECT_FG": "#0F172A",
-        "HEADING_BG": "#F3F5F9",
-        "HEADING_HOVER": "#E6EBF3",
-        "CHART_BG": "#F8F9FC",
-        "TRACK_BG": "#E4E8F0",
-        "AXIS_COL": "#CBD5E1",
-        "SCROLL_BG": "#CBD5E1",
-        "SCROLL_HOVER": "#94A3B8",
-        "BTN_BG": "#F3F5F9",
-        "BTN_FG": "#1E293B",
-        "BTN_HOVER": "#E5E9F1",
-        "BTN_BD": "#D5DCE8",
-        "BLUE_BG": "#2563EB",
-        "BLUE_FG": "#FFFFFF",
-        "BLUE_HOVER": "#1D4ED8",
-        "BLUE_BD": "#1D4ED8",
-        "VIOLET_BG": "#F3E8FF",
-        "VIOLET_FG": "#7E22CE",
-        "VIOLET_HOVER": "#E9D5FF",
-        "VIOLET_BD": "#C084FC",
-        "EMERALD_BG": "#DCFCE7",
-        "EMERALD_FG": "#15803D",
-        "EMERALD_BD": "#86EFAC",
-        "AMBER_BG": "#FBF3E0",
-        "AMBER_FG": "#9A6B16",
-        "AMBER_BD": "#E5CE95",
-        "BLUE_PILL_BG": "#DBEAFE",
-        "BLUE_PILL_FG": "#1D4ED8",
-        "BLUE_PILL_BD": "#93C5FD",
-        "RED_BTN_BG": "#FEE2E2",
-        "RED_BTN_FG": "#B91C1C",
-        "RED_BTN_HOVER": "#FECACA",
-        "RED_BTN_BD": "#FCA5A5",
-        "TEAL_BTN_BG": "#CCFBF1",
-        "TEAL_BTN_FG": "#0F766E",
-        "TEAL_BTN_HOVER": "#99F6E4",
-        "TEAL_BTN_BD": "#5EEAD4",
-        "INDIGO_BTN_BG": "#E0E7FF",
-        "INDIGO_BTN_FG": "#3730A3",
-        "INDIGO_BTN_HOVER": "#C7D2FE",
-        "INDIGO_BTN_BD": "#A5B4FC",
-        "CTA_IDLE_BG": "#159962",
-        "CTA_IDLE_FG": "#FFFFFF",
-        "CTA_IDLE_HOVER": "#108050",
-        "CTA_IDLE_BD": "#108050",
-        "CTA_RUN_BG": "#DC2626",
-        "CTA_RUN_FG": "#FFFFFF",
-        "CTA_RUN_HOVER": "#B91C1C",
-        "CTA_RUN_BD": "#B91C1C",
-        "IDLE_PILL_BG": "#EAECEF",
-        "IDLE_PILL_FG": "#475569",
-        "IDLE_PILL_BD": "#D5DCE8",
-        "CHECK_SELECT": "#FFFFFF",
-        "STATUS_FG": "#475569",
-        "INFO_FG": "#1D4ED8",
-        "OK_FG": "#15803D",
-        "WARN_FG": "#9A6B16",
-        "ERR_FG": "#DC2626",
-        "FSR_FG": "#C2410C",
-        "DWM_DARK": 0,
-        "DWM_CAPTION": 0x00FAF6F5,
-        "TAGS": {
-            "pendiente": ("#FFFFFF", "#1E293B"),
-            "proximo": ("#EFF6FF", "#1D4ED8"),
-            "en_curso": ("#FEF3C7", "#92400E"),
-            "casteado": ("#DCFCE7", "#166534"),
-            "fsr": ("#FFEDD5", "#9A3412"),
-            "alerta": ("#FFE4E6", "#9F1239"),
-            "error": ("#FEE2E2", "#991B1B"),
-            "expirado": ("#FFEDD5", "#C2410C"),
-        },
-        "TABLE_ROW_STYLES": {
-            # (row_bg, row_fg, divider_col, pill_bg, pill_bd, pill_fg)
-            "casteado":  ("#ECFDF5", "#047857", "#D1FAE5", "#D1FAE5", "#6EE7B7", "#065F46"),
-            "en_curso":  ("#FFFBEB", "#B45309", "#FDE68A", "#FEF3C7", "#FCD34D", "#92400E"),
-            "error":     ("#FEF2F2", "#B91C1C", "#FECACA", "#FEE2E2", "#FCA5A5", "#991B1B"),
-            "alerta":    ("#FFF1F2", "#BE123C", "#FECDD3", "#FFE4E6", "#FDA4AF", "#9F1239"),
-            "fsr":       ("#FFF7ED", "#C2410C", "#FED7AA", "#FFEDD5", "#FDBA74", "#9A3412"),
-            "proximo":   ("#EFF6FF", "#1D4ED8", "#DBEAFE", "#DBEAFE", "#93C5FD", "#1E40AF"),
-            "expirado":  ("#FFF7ED", "#C2410C", "#FED7AA", "#FFEDD5", "#FDBA74", "#9A3412"),
-            "pendiente": ("#FFFFFF", "#1E293B", "#E8EDF5", "#F1F5F9", "#CBD5E1", "#475569"),
-        },
-        "METRIC_WARN_BG": "#FEE2E2",
-        "METRIC_WARN_FG": "#991B1B",
-        "KPI_ACCENTS": {
-            "rounds": "#2563EB", "channels": "#059669", "maps": "#0D9488", "speed": "#0284C7",
-            "fsr": "#EA580C", "ocr": "#7C3AED", "incidents": "#D97706", "session": "#C026D3",
-        },
-    },
-}
-
-
-def _parse_bridge_version(source_str):
-    m = re.search(r"v(\d+)(?:\.(\d+))?", str(source_str or ""), re.IGNORECASE)
-    if not m:
-        return (0, 0)
-    return (int(m.group(1)), int(m.group(2) or 0))
-
-
-def parse_interval_seconds(raw_text, default_sec=510.0):
-    """Parsea un intervalo en formato 'MM:SS' (ej. '8:30') o minutos decimales ('8.5' / '8,5' / '9')."""
-    txt = str(raw_text or "").strip().replace(",", ".")
-    if not txt:
-        return float(default_sec)
-    try:
-        if ":" in txt:
-            parts = txt.split(":")
-            if len(parts) != 2:
-                return float(default_sec)
-            mins = int(parts[0].strip())
-            secs = int(parts[1].strip())
-            if mins < 0 or secs < 0 or secs >= 60:
-                return float(default_sec)
-            total = mins * 60.0 + secs
-        else:
-            total = float(txt) * 60.0
-        if total <= 0:
-            return float(default_sec)
-        return float(max(15.0, min(3600.0, total)))
-    except (TypeError, ValueError):
-        return float(default_sec)
-
 
 def parse_familiar_gauge_from_text(text):
     """Extrae el valor numérico (0..2000) del tooltip de Familiar Gauge de MapleStory (evita falsos 0/1)."""
@@ -739,37 +418,6 @@ def _are_channel_anchors_valid(c1, c30):
         return (int(c30[0]) > int(c1[0]) + 150) and (int(c30[1]) > int(c1[1]) + 55)
     except (TypeError, ValueError):
         return False
-
-
-def sort_channels_nearest(channels, current_channel):
-    """Ordena los canales por menor distancia Manhattan en la cuadrícula 5x7 desde current_channel."""
-    dedup = []
-    for c in channels:
-        try:
-            v = int(c)
-        except (TypeError, ValueError):
-            continue
-        if 1 <= v <= 31 and v not in dedup:
-            dedup.append(v)
-    if current_channel is None or len(dedup) <= 1:
-        return dedup
-
-    def _ch_rc(ch):
-        return (6, 0) if ch == 31 else ((ch - 1) // 5, (ch - 1) % 5)
-
-    remaining = list(dedup)
-    ordered = []
-    cur = max(1, min(31, int(current_channel)))
-    while remaining:
-        r1, c1 = _ch_rc(cur)
-        best_idx = min(
-            range(len(remaining)),
-            key=lambda i: abs(r1 - _ch_rc(remaining[i])[0]) + abs(c1 - _ch_rc(remaining[i])[1]),
-        )
-        nxt = remaining.pop(best_idx)
-        ordered.append(nxt)
-        cur = nxt
-    return ordered
 
 
 def detect_death_revive_dialog(img, region=None):
@@ -1943,404 +1591,6 @@ def extract_live_rows_from_image(
         return empty_res
 
 
-def _clean_bridge_map_name(raw_name):
-    """Limpia restos de badges SOS/FSR o canales pegados por etiquetas HTML sin escapar (ej. 'Toy Factory : 7 🆘 SOS')."""
-    txt = str(raw_name or "")
-    txt = re.sub(r'[🆘🔥⚠❗]+', ' ', txt)
-    txt = re.sub(r'\b(?:SOS|FSR)\b', ' ', txt, flags=re.IGNORECASE)
-    txt = re.sub(r'\s*:\s*\d+(?:\s*,\s*\d+)*\s*$', '', txt)
-    txt = re.sub(r'\s*:\s*$', '', txt)
-    return re.sub(r'\s+', ' ', txt).strip()
-
-
-def build_map_search_term(label):
-    """Convierte el nombre de mapa al término exacto para SEARCH (máx. 20 chars, sin '-'/' ' inicial, conserva <...> y número final)."""
-    cleaned = _clean_bridge_map_name(label)
-    base = re.sub(r'^(?:burning|burnig|burnlng|burnin|urning)\s+', '', cleaned, flags=re.IGNORECASE)
-    # Si el nombre tiene prefijo con guión tipo 'Fate-Fields of Providence 3' y supera 20 chars, usar desde después del '-'
-    compact = re.sub(r'\s+', '', base)
-    if len(compact) > 20 and '-' in compact:
-        after_dash = compact.split('-', 1)[1].strip()
-        if 8 <= len(after_dash) <= 20:
-            compact = after_dash
-    tail = compact[-20:] if len(compact) > 20 else compact
-    return re.sub(r'^[^A-Za-z0-9<]+', '', tail)
-
-
-def plan_ordered_route(entries, current_map_key=None, current_channel=None):
-    """
-    Ordena las entradas agrupadas por región, empezando por la región/mapa donde
-    está el personaje y encadenando mapas con canal compartido o más cercano.
-    """
-    if not entries:
-        return []
-
-    def _ch_rc(ch):
-        v = max(1, min(31, int(ch)))
-        return (6, 0) if v == 31 else ((v - 1) // 5, (v - 1) % 5)
-
-    def _min_dist(from_ch, ch_list):
-        if from_ch is None or not ch_list:
-            return 999
-        r1, c1 = _ch_rc(from_ch)
-        return min(abs(r1 - _ch_rc(c)[0]) + abs(c1 - _ch_rc(c)[1]) for c in ch_list)
-
-    region_order = []
-    buckets = {}
-    for ent in entries:
-        reg = getattr(ent, "region", "") or "Otros"
-        if reg not in buckets:
-            region_order.append(reg)
-            buckets[reg] = []
-        buckets[reg].append(ent)
-
-    # Mover la región actual al frente si contiene current_map_key
-    if current_map_key:
-        for idx, reg in enumerate(region_order):
-            if any(e.key == current_map_key for e in buckets[reg]):
-                if idx > 0:
-                    region_order.insert(0, region_order.pop(idx))
-                break
-
-    ordered = []
-    sim_ch = int(current_channel) if current_channel is not None else None
-    for reg in region_order:
-        remaining = list(buckets[reg])
-        while remaining:
-            pick_idx = 0
-            # Prioridad 1: si ya estamos en este mapa, ejecutarlo primero (sin teleport)
-            if current_map_key:
-                cur_matches = [i for i, e in enumerate(remaining) if e.key == current_map_key]
-                if cur_matches:
-                    pick_idx = cur_matches[0]
-                elif sim_ch is not None:
-                    shared = [i for i, e in enumerate(remaining) if sim_ch in e.channels]
-                    if shared:
-                        pick_idx = shared[0]
-                    else:
-                        pick_idx = min(range(len(remaining)), key=lambda i: (_min_dist(sim_ch, remaining[i].channels), i))
-            elif sim_ch is not None:
-                shared = [i for i, e in enumerate(remaining) if sim_ch in e.channels]
-                if shared:
-                    pick_idx = shared[0]
-                else:
-                    pick_idx = min(range(len(remaining)), key=lambda i: (_min_dist(sim_ch, remaining[i].channels), i))
-
-            chosen = remaining.pop(pick_idx)
-            ordered.append(chosen)
-            sim_order = sort_channels_nearest(chosen.channels, sim_ch)
-            if sim_order:
-                sim_ch = sim_order[-1]
-    return ordered
-
-
-def _parse_worker_slot(target_worker):
-    """Detecta selectores por posición '#1', '#2', '#2 (nombre)' -> entero 1-based o None."""
-    m = re.match(r'^\s*#\s*(\d+)\b', str(target_worker or ""))
-    if not m:
-        return None
-    slot = int(m.group(1))
-    return slot if slot >= 1 else None
-
-
-def _list_bridge_worker_names(payload):
-    """Devuelve la lista ordenada y sin duplicados de nombres de cuentas/workers presentes en el payload."""
-    if not isinstance(payload, dict):
-        return []
-    workers = payload.get("workers")
-    names = []
-    seen = set()
-    if isinstance(workers, list) and workers:
-        for w in workers:
-            if not isinstance(w, dict):
-                continue
-            nm = re.sub(r'\s+', ' ', str(w.get("name") or "")).strip()
-            if nm and nm.lower() not in seen:
-                seen.add(nm.lower())
-                names.append(nm)
-    elif payload.get("worker"):
-        nm = re.sub(r'\s+', ' ', str(payload.get("worker") or "")).strip()
-        if nm:
-            names.append(nm)
-    return names
-
-
-def _select_bridge_worker(payload, target_worker="auto"):
-    """
-    Selecciona ESTRICTAMENTE el worker objetivo dentro del payload del Web Bridge.
-    - En 'Auto': devuelve el primer worker con mapas (o el primero disponible si todos tienen 0).
-    - Con cuenta específica (ej. 'SALUS' o 'Inti'): coincidencia exacta o por subcadena, INCLUSO si
-      tiene 0 mapas asignados. JAMÁS hace fallback a otra cuenta.
-    """
-    if not isinstance(payload, dict):
-        return (None, None)
-    target_low = (target_worker or "auto").strip().lower()
-    is_auto = target_low in ("", "auto")
-    workers = payload.get("workers")
-    if isinstance(workers, list) and workers:
-        valid_workers = [w for w in workers if isinstance(w, dict)]
-        if not valid_workers:
-            return (None, None)
-        slot = _parse_worker_slot(target_worker)
-        if slot is not None:
-            if slot <= len(valid_workers):
-                chosen = valid_workers[slot - 1]
-                return (str(chosen.get("name") or f"#{slot}").strip(), chosen)
-            return (None, None)
-        if is_auto:
-            chosen = next((w for w in valid_workers if w.get("maps")), None) or valid_workers[0]
-            return (str(chosen.get("name") or "Auto").strip(), chosen)
-        # Prioridad 1: coincidencia exacta (aunque tenga 0 mapas)
-        chosen = next(
-            (w for w in valid_workers if str(w.get("name") or "").strip().lower() == target_low),
-            None,
-        )
-        # Prioridad 2: subcadena (aunque tenga 0 mapas)
-        if chosen is None:
-            chosen = next(
-                (
-                    w for w in valid_workers
-                    if str(w.get("name") or "").strip()
-                    and (
-                        target_low in str(w.get("name") or "").strip().lower()
-                        or str(w.get("name") or "").strip().lower() in target_low
-                    )
-                ),
-                None,
-            )
-        if chosen is None:
-            return (None, None)
-        return (str(chosen.get("name") or "Auto").strip(), chosen)
-    legacy_name = str(payload.get("worker") or "Auto").strip()
-    if not is_auto and legacy_name.lower() != target_low and target_low not in legacy_name.lower():
-        return (None, None)
-    return (legacy_name, payload)
-
-
-def _normalize_fsr_channels(raw_chs):
-    out = []
-    for c in (raw_chs or []):
-        try:
-            cv = int(c)
-        except (TypeError, ValueError):
-            continue
-        if 1 <= cv <= 31 and cv not in out:
-            out.append(cv)
-    return out
-
-
-def parse_live_bridge_payload(payload, target_worker="auto"):
-    """Parsea el JSON en tiempo real enviado por inaribot_sync.user.js v4.x (incl. FSR)."""
-    if not isinstance(payload, dict):
-        return (None, [])
-
-    selected_name, chosen_obj = _select_bridge_worker(payload, target_worker=target_worker)
-    raw_maps = list(chosen_obj.get("maps") or []) if isinstance(chosen_obj, dict) else []
-
-    rows = []
-    seen = {}
-    for item in raw_maps:
-        if not isinstance(item, dict):
-            continue
-        region = str(item.get("region") or "").strip()
-        raw_name = str(item.get("name") or "").strip()
-        if not raw_name:
-            continue
-        label = _clean_bridge_map_name(raw_name)
-        if not label:
-            continue
-        raw_search = _clean_bridge_map_name(str(item.get("search") or ""))
-        raw_search = re.sub(r'\s+', '', raw_search)[-20:] if raw_search else ""
-        dedup_chs = _normalize_fsr_channels(item.get("channels"))
-        if not dedup_chs:
-            continue
-        key = re.sub(r'[^a-z0-9]', '', label.lower())
-        if not key:
-            continue
-        fsr_chs = _normalize_fsr_channels(item.get("fsr_channels"))
-        fsr_active = bool(item.get("fsr")) or bool(fsr_chs)
-        if fsr_active and not fsr_chs and len(dedup_chs) == 1:
-            fsr_chs = [dedup_chs[0]]
-        fsr_req = re.sub(r'\s+', ' ', str(item.get("fsr_requester") or "")).strip()
-        complaint_chs = _normalize_fsr_channels(item.get("complaint_channels"))
-        alert_red = bool(item.get("alert_red")) or bool(complaint_chs)
-        if key in seen:
-            for cv in dedup_chs:
-                if cv not in seen[key]["channels"]:
-                    seen[key]["channels"].append(cv)
-            if fsr_active:
-                seen[key]["fsr"] = True
-                for fv in fsr_chs:
-                    if fv not in seen[key]["fsr_channels"]:
-                        seen[key]["fsr_channels"].append(fv)
-                if fsr_req:
-                    existing_reqs = [x.strip() for x in seen[key]["fsr_requester"].split(",") if x.strip()]
-                    for rq in [x.strip() for x in fsr_req.split(",") if x.strip()]:
-                        if rq not in existing_reqs:
-                            existing_reqs.append(rq)
-                    seen[key]["fsr_requester"] = ", ".join(existing_reqs)
-            if alert_red:
-                seen[key]["alert_red"] = True
-                for cc in complaint_chs:
-                    if cc not in seen[key]["complaint_channels"]:
-                        seen[key]["complaint_channels"].append(cc)
-        else:
-            row = {
-                "key": key,
-                "label": label,
-                "region": region,
-                "channels": dedup_chs,
-                "click_x": 0,
-                "click_y": 0,
-                "fsr": fsr_active,
-                "fsr_channels": fsr_chs,
-                "fsr_requester": fsr_req,
-                "alert_red": alert_red,
-                "complaint_channels": complaint_chs,
-                "search": raw_search,
-            }
-            rows.append(row)
-            seen[key] = row
-
-    return (selected_name, rows)
-
-
-def extract_fsr_summary_from_payload(payload, target_worker="auto"):
-    """Extrae estado FSR del worker y la lista normalizada de solicitudes FSR activas."""
-    selected_name, chosen_obj = _select_bridge_worker(payload, target_worker=target_worker)
-    worker_fsr_status = ""
-    if isinstance(chosen_obj, dict):
-        worker_fsr_status = re.sub(r'\s+', ' ', str(chosen_obj.get("fsr_status") or "")).strip()
-        if not worker_fsr_status and chosen_obj is payload:
-            worker_fsr_status = re.sub(r'\s+', ' ', str(payload.get("fsr_status") or "")).strip()
-
-    _, rows = parse_live_bridge_payload(payload, target_worker=target_worker)
-    requests = []
-    for r in rows:
-        if r.get("fsr"):
-            requests.append({
-                "key": r["key"],
-                "map": r["label"],
-                "region": r.get("region", ""),
-                "channels": list(r.get("fsr_channels") or []),
-                "requester": str(r.get("fsr_requester") or ""),
-            })
-    return {
-        "worker": selected_name,
-        "worker_fsr_status": worker_fsr_status,
-        "requests": requests,
-    }
-
-
-def merge_live_rows_ordered(
-    current_entries,
-    new_rows,
-    visited_keys=None,
-    deferred_keys=None,
-    current_active_key=None,
-    preserve_done=True,
-):
-    """
-    Combina filas en vivo preservando el orden EXACTO de la web:
-    - Mapas nuevos ANTES o EN el mapa actual (ya recorridos) -> 'Próximo ciclo' (se difieren).
-    - Mapas nuevos DESPUÉS del mapa actual (aún no recorridos) -> 'Pendiente' (se hacen en este ciclo).
-    """
-    if not preserve_done:
-        fresh = [
-            LiveMapEntry(
-                r["key"], r["label"], r["channels"],
-                r.get("click_x", 0), r.get("click_y", 0),
-                region=r.get("region", ""),
-                has_fsr=bool(r.get("fsr", False)),
-                fsr_channels=r.get("fsr_channels"),
-                fsr_requester=r.get("fsr_requester", ""),
-                alert_red=bool(r.get("alert_red", False)),
-                complaint_channels=r.get("complaint_channels"),
-                search_term=r.get("search", ""),
-            )
-            for r in new_rows
-        ]
-        return (fresh, set(), [], [])
-
-    visited = set(visited_keys or ())
-    deferred = set(deferred_keys or ())
-
-    frontier_idx = -1
-    if current_active_key:
-        for i, r in enumerate(new_rows):
-            if r["key"] == current_active_key:
-                frontier_idx = i
-                break
-    if frontier_idx < 0:
-        frontier_idx = max([i for i, r in enumerate(new_rows) if r["key"] in visited], default=-1)
-
-    by_key = {e.key: e for e in current_entries}
-    merged = []
-    new_deferred = set()
-    added_upcoming = []
-    added_deferred = []
-
-    for i, r in enumerate(new_rows):
-        k = r["key"]
-        if k in by_key:
-            ent = by_key[k]
-            ent.label = r["label"]
-            ent.region = r.get("region", ent.region)
-            old_set = {int(c) for c in (ent.channels or ())}
-            new_set = {int(c) for c in (r["channels"] or ())}
-            removed_chs = old_set - new_set
-            added_chs = new_set - old_set
-            ent.channels = list(r["channels"])
-            if removed_chs:
-                ent.cast_channels.difference_update(removed_chs)
-                if hasattr(ent, "failed_channels"):
-                    ent.failed_channels.difference_update(removed_chs)
-            ent.has_fsr = bool(r.get("fsr", False))
-            ent.fsr_channels = _normalize_fsr_channels(r.get("fsr_channels"))
-            ent.fsr_requester = str(r.get("fsr_requester") or "")
-            ent.alert_red = bool(r.get("alert_red", False))
-            ent.complaint_channels = _normalize_fsr_channels(r.get("complaint_channels"))
-            if r.get("search"):
-                ent.search_term = str(r.get("search") or "").strip()
-            if r.get("click_x") or r.get("click_y"):
-                ent.click_x = r["click_x"]
-                ent.click_y = r["click_y"]
-            is_err = ("error" in (ent.status or "").lower())
-            has_remaining_fail = bool(getattr(ent, "failed_channels", None))
-            if k in deferred:
-                ent.status = "Próximo ciclo"
-                new_deferred.add(k)
-            elif is_err and (removed_chs or added_chs) and not has_remaining_fail:
-                if ent.channels and all(c in ent.cast_channels for c in ent.channels):
-                    ent.status = "Casteado"
-                else:
-                    ent.status = "Pendiente"
-            elif ent.status == "Casteado" and i > frontier_idx and any(ch_v not in ent.cast_channels for ch_v in ent.channels):
-                ent.status = "Pendiente"
-        else:
-            ent = LiveMapEntry(
-                k, r["label"], r["channels"],
-                r.get("click_x", 0), r.get("click_y", 0),
-                region=r.get("region", ""),
-                has_fsr=bool(r.get("fsr", False)),
-                fsr_channels=r.get("fsr_channels"),
-                fsr_requester=r.get("fsr_requester", ""),
-                alert_red=bool(r.get("alert_red", False)),
-                complaint_channels=r.get("complaint_channels"),
-                search_term=r.get("search", ""),
-            )
-            if frontier_idx >= 0 and i <= frontier_idx:
-                ent.status = "Próximo ciclo"
-                new_deferred.add(k)
-                added_deferred.append(ent.label)
-            else:
-                ent.status = "Pendiente"
-                added_upcoming.append(ent.label)
-        merged.append(ent)
-
-    return (merged, new_deferred, added_upcoming, added_deferred)
-
-
 class MapMemoryBrain:
     """
     Memoria visual auto-aprendible de mapas basada en la firma del minimapa (título + mapa).
@@ -2469,389 +1719,6 @@ class MapMemoryBrain:
         return None
 
 
-class LiveMapEntry:
-    def __init__(self, key, label, channels, click_x=0, click_y=0, region="", has_fsr=False, fsr_channels=None, fsr_requester="", alert_red=False, complaint_channels=None, search_term=""):
-        self.key = key
-        self.label = label
-        self.channels = list(channels)
-        self.click_x = click_x
-        self.click_y = click_y
-        self.region = region or ""
-        self.has_fsr = bool(has_fsr)
-        self.fsr_channels = _normalize_fsr_channels(fsr_channels)
-        self.fsr_requester = str(fsr_requester or "")
-        self.alert_red = bool(alert_red)
-        self.complaint_channels = _normalize_fsr_channels(complaint_channels)
-        self.search_term = str(search_term or "").strip()
-        self.cast_channels = set()
-        self.failed_channels = set()
-        self.status = "Pendiente"
-        self.timer_end = None
-
-
-class LiveMapTableCanvas(tk.Frame):
-    """Tabla moderna con filas tintadas, divisores 1px y pills redondeados para Estado (Dark y Light)."""
-
-    ROW_H = 34
-    HDR_H = 30
-
-    def __init__(self, parent, theme=None):
-        T = theme or UI_THEMES["dark"]
-        super().__init__(parent, bg=T["CARD"], bd=0, highlightthickness=0)
-        self._theme = T
-        self._items = []          # ordered list of dicts
-        self._items_by_iid = {}   # iid -> dict
-        self._timer_text_ids = {} # iid -> canvas text id (fast 1s updates)
-        self._selected_iid = None
-        self._hover_iid = None
-        self._img_refs = {}       # keep PhotoImage alive per iid
-        self._row_redraw_pending = False
-        self._last_width = 0
-
-        self._hdr_canvas = tk.Canvas(
-            self, height=self.HDR_H, bg=T["HEADING_BG"],
-            highlightthickness=0, bd=0,
-        )
-        self._hdr_canvas.pack(fill="x", side="top")
-
-        body_wrap = tk.Frame(self, bg=T["CARD"], bd=0, highlightthickness=0)
-        body_wrap.pack(fill="both", expand=True)
-
-        self._body_canvas = tk.Canvas(
-            body_wrap, bg=T["CARD"], highlightthickness=0, bd=0,
-        )
-        self._sb = ttk.Scrollbar(
-            body_wrap, orient="vertical", command=self._body_canvas.yview,
-            style="Live.Vertical.TScrollbar",
-        )
-        self._body_canvas.configure(yscrollcommand=self._sb.set)
-        self._body_canvas.pack(side="left", fill="both", expand=True)
-        self._sb.pack(side="right", fill="y")
-
-        try:
-            import tkinter.font as tkfont
-            self._font_hdr = tkfont.Font(family="Segoe UI", size=8, weight="bold")
-            self._font_row = tkfont.Font(family="Segoe UI", size=9)
-            self._font_pill = tkfont.Font(family="Segoe UI", size=8, weight="bold")
-        except Exception:
-            self._font_hdr = ("Segoe UI", 8, "bold")
-            self._font_row = ("Segoe UI", 9)
-            self._font_pill = ("Segoe UI", 8, "bold")
-
-        self._hdr_canvas.bind("<Configure>", lambda _e: self._draw_header())
-        self._body_canvas.bind("<Configure>", self._on_body_configure)
-        self._body_canvas.bind("<Button-1>", self._on_click)
-        self._body_canvas.bind("<Motion>", self._on_motion)
-        self._body_canvas.bind("<Leave>", self._on_leave)
-        self._body_canvas.bind("<MouseWheel>", self._on_mousewheel)
-
-    def _col_layout(self, width):
-        w = max(460, int(width or 610))
-        c_num = 36
-        c_timer = 86
-        c_status = 180
-        c_ch = 112
-        c_map = max(120, w - (c_num + c_ch + c_status + c_timer))
-        x_num = 0
-        x_map = x_num + c_num
-        x_ch = x_map + c_map
-        x_status = x_ch + c_ch
-        x_timer = x_status + c_status
-        return {
-            "w": w,
-            "num": (x_num, c_num),
-            "map": (x_map, c_map),
-            "ch": (x_ch, c_ch),
-            "status": (x_status, c_status),
-            "timer": (x_timer, c_timer),
-        }
-
-    def _draw_header(self):
-        T = self._theme
-        c = self._hdr_canvas
-        c.delete("all")
-        w = max(460, int(c.winfo_width() or self._last_width or 610))
-        lay = self._col_layout(w)
-        cy = self.HDR_H // 2
-        c.create_rectangle(0, 0, w, self.HDR_H, fill=T["HEADING_BG"], outline="")
-        c.create_text(lay["num"][0] + lay["num"][1] / 2.0, cy, text="#", fill=T["SEC"], font=self._font_hdr)
-        c.create_text(lay["map"][0] + 10, cy, text="Mapa", fill=T["SEC"], anchor="w", font=self._font_hdr)
-        c.create_text(lay["ch"][0] + lay["ch"][1] / 2.0, cy, text="Canales", fill=T["SEC"], font=self._font_hdr)
-        c.create_text(lay["status"][0] + lay["status"][1] / 2.0, cy, text="Estado", fill=T["SEC"], font=self._font_hdr)
-        c.create_text(lay["timer"][0] + lay["timer"][1] / 2.0, cy, text="Totem (10m)", fill=T["SEC"], font=self._font_hdr)
-        c.create_line(0, self.HDR_H - 1, w, self.HDR_H - 1, fill=T["BORDER"], width=1)
-
-    @staticmethod
-    def _draw_capsule(cvs, cx, cy, pw, ph, fill, outline):
-        r = int(round(ph / 2.0))
-        ph_i = r * 2
-        x0 = int(round(cx - pw / 2.0))
-        x1 = int(round(cx + pw / 2.0))
-        y0 = int(round(cy - r))
-        y1 = y0 + ph_i
-        cvs.create_oval(x0, y0, x0 + ph_i, y1, fill=fill, outline=fill, width=1)
-        cvs.create_oval(x1 - ph_i, y0, x1, y1, fill=fill, outline=fill, width=1)
-        cvs.create_rectangle(x0 + r, y0, x1 - r, y1, fill=fill, outline=fill, width=0)
-        cvs.create_arc(x0, y0, x0 + ph_i, y1, start=90, extent=180, style="arc", outline=outline, width=1)
-        cvs.create_arc(x1 - ph_i, y0, x1, y1, start=270, extent=180, style="arc", outline=outline, width=1)
-        cvs.create_line(x0 + r, y0, x1 - r, y0, fill=outline, width=1)
-        cvs.create_line(x0 + r, y1, x1 - r, y1, fill=outline, width=1)
-
-    def _measure_text(self, font_obj, text):
-        try:
-            if hasattr(font_obj, "measure"):
-                return int(font_obj.measure(str(text or "")))
-        except Exception:
-            pass
-        return int(len(str(text or "")) * 6.5)
-
-    def _truncate_text(self, font_obj, text, max_px):
-        s = str(text or "")
-        if max_px <= 18 or self._measure_text(font_obj, s) <= max_px:
-            return s
-        while len(s) > 1 and self._measure_text(font_obj, s + "…") > max_px:
-            s = s[:-1]
-        return s.rstrip() + "…"
-
-    def _style_for_tag(self, tag):
-        styles = self._theme.get("TABLE_ROW_STYLES") or {}
-        if tag in styles:
-            return styles[tag]
-        return styles.get("pendiente", ("#121620", "#CBD5E1", "#1E2636", "#1C2333", "#2F3B52", "#94A3B8"))
-
-    def _schedule_redraw(self):
-        if self._row_redraw_pending:
-            return
-        self._row_redraw_pending = True
-        try:
-            self.after_idle(self._redraw_rows)
-        except Exception:
-            self._row_redraw_pending = False
-
-    def _redraw_rows(self):
-        self._row_redraw_pending = False
-        T = self._theme
-        c = self._body_canvas
-        try:
-            if not c.winfo_exists():
-                return
-            c.delete("all")
-            self._timer_text_ids.clear()
-            w = max(460, int(c.winfo_width() or self._last_width or 610))
-            lay = self._col_layout(w)
-            n = len(self._items)
-            total_h = max(int(c.winfo_height() or 0), n * self.ROW_H)
-            c.create_rectangle(0, 0, w, total_h, fill=T["CARD"], outline="")
-
-            for idx, item in enumerate(self._items):
-                iid = item["iid"]
-                y0 = idx * self.ROW_H
-                y1 = y0 + self.ROW_H
-                cy = y0 + self.ROW_H / 2.0
-                vals = item["values"]
-                tag = item["tags"][0] if item["tags"] else "pendiente"
-                row_bg, row_fg, div_col, pill_bg, pill_bd, pill_fg = self._style_for_tag(tag)
-                is_sel = (iid == self._selected_iid)
-                is_hov = (iid == self._hover_iid and not is_sel)
-
-                fill_bg = row_bg
-                if is_hov:
-                    try:
-                        fill_bg = MapleCastLiveBoardApp._lerp_hex(row_bg, "#FFFFFF" if T.get("DWM_DARK") else "#0F172A", 0.05)
-                    except Exception:
-                        fill_bg = row_bg
-                c.create_rectangle(0, y0, w, y1, fill=fill_bg, outline="")
-                if is_sel:
-                    c.create_rectangle(0, y0, 3, y1, fill=T["ACCENT"], outline="")
-                c.create_line(0, y1 - 1, w, y1 - 1, fill=div_col, width=1)
-
-                num_s = str(vals[0]) if len(vals) > 0 else str(idx + 1)
-                map_s = str(vals[1]) if len(vals) > 1 else ""
-                ch_s = str(vals[2]) if len(vals) > 2 else ""
-                st_s = str(vals[3]) if len(vals) > 3 else ""
-                tm_s = str(vals[4]) if len(vals) > 4 else "--:--"
-
-                # #
-                c.create_text(lay["num"][0] + lay["num"][1] / 2.0, cy, text=num_s, fill=row_fg, font=self._font_row)
-
-                # Mapa (with optional FSR/skull icon)
-                mx = lay["map"][0] + 10
-                max_map_px = lay["map"][1] - 18
-                img = item.get("image")
-                if img is not None:
-                    self._img_refs[iid] = img
-                    c.create_image(mx + 9, cy, image=img, anchor="center")
-                    mx += 24
-                    max_map_px -= 24
-                map_disp = self._truncate_text(self._font_row, map_s, max_map_px)
-                c.create_text(mx, cy, text=map_disp, fill=row_fg, anchor="w", font=self._font_row)
-
-                # Canales
-                ch_disp = self._truncate_text(self._font_row, ch_s, lay["ch"][1] - 10)
-                c.create_text(lay["ch"][0] + lay["ch"][1] / 2.0, cy, text=ch_disp, fill=row_fg, font=self._font_row)
-
-                # Estado (rounded capsule pill)
-                if st_s:
-                    st_disp = self._truncate_text(self._font_pill, st_s, lay["status"][1] - 26)
-                    tw = self._measure_text(self._font_pill, st_disp)
-                    pw = max(78, min(lay["status"][1] - 12, tw + 22))
-                    ph = 22
-                    pcx = lay["status"][0] + lay["status"][1] / 2.0
-                    self._draw_capsule(c, pcx, cy, pw, ph, pill_bg, pill_bd)
-                    c.create_text(pcx, cy, text=st_disp, fill=pill_fg, font=self._font_pill)
-
-                # Totem timer (keep text ID for flicker-free 1s live updates)
-                tid = c.create_text(lay["timer"][0] + lay["timer"][1] / 2.0, cy, text=tm_s, fill=row_fg, font=self._font_row)
-                self._timer_text_ids[iid] = tid
-
-            c.configure(scrollregion=(0, 0, w, max(1, n * self.ROW_H)))
-        except (RuntimeError, tk.TclError):
-            pass
-
-    def _on_body_configure(self, event):
-        if abs(int(event.width) - self._last_width) >= 2:
-            self._last_width = int(event.width)
-            self._draw_header()
-            self._schedule_redraw()
-
-    def _row_iid_at_y(self, y_canvas):
-        idx = int(y_canvas // self.ROW_H)
-        if 0 <= idx < len(self._items):
-            return self._items[idx]["iid"]
-        return None
-
-    def _on_click(self, event):
-        yc = self._body_canvas.canvasy(event.y)
-        iid = self._row_iid_at_y(yc)
-        if iid != self._selected_iid:
-            self._selected_iid = iid
-            self._schedule_redraw()
-
-    def _on_motion(self, event):
-        yc = self._body_canvas.canvasy(event.y)
-        iid = self._row_iid_at_y(yc)
-        if iid != self._hover_iid:
-            self._hover_iid = iid
-            self._schedule_redraw()
-
-    def _on_leave(self, _event):
-        if self._hover_iid is not None:
-            self._hover_iid = None
-            self._schedule_redraw()
-
-    def _on_mousewheel(self, event):
-        try:
-            self._body_canvas.yview_scroll(int(-1 * (event.delta / 120)), "units")
-        except Exception:
-            pass
-
-    # ── Treeview-compatible API ────────────────────────────────────────
-    def get_children(self):
-        return tuple(it["iid"] for it in self._items)
-
-    def delete(self, *iids):
-        if not iids:
-            return
-        rm = set(str(x) for x in iids)
-        self._items = [it for it in self._items if it["iid"] not in rm]
-        for x in rm:
-            self._items_by_iid.pop(x, None)
-            self._img_refs.pop(x, None)
-            self._timer_text_ids.pop(x, None)
-        if self._selected_iid in rm:
-            self._selected_iid = None
-        if self._hover_iid in rm:
-            self._hover_iid = None
-        self._schedule_redraw()
-
-    def insert(self, _parent, index, iid=None, text="", image=None, values=(), tags=()):
-        rid = str(iid) if iid is not None else str(len(self._items))
-        item = {
-            "iid": rid,
-            "text": str(text or ""),
-            "image": image,
-            "values": list(values or ()),
-            "tags": tuple(tags or ()),
-        }
-        if rid in self._items_by_iid:
-            self.delete(rid)
-        if index == "end" or not isinstance(index, int):
-            self._items.append(item)
-        else:
-            self._items.insert(max(0, index), item)
-        self._items_by_iid[rid] = item
-        self._schedule_redraw()
-        return rid
-
-    def set(self, iid, column, value):
-        item = self._items_by_iid.get(str(iid))
-        if item is None:
-            return
-        col_map = {"step": 0, "map": 1, "channels": 2, "status": 3, "timer": 4}
-        ci = col_map.get(column)
-        if ci is None:
-            return
-        while len(item["values"]) <= ci:
-            item["values"].append("")
-        new_val = str(value)
-        if item["values"][ci] == new_val:
-            return
-        item["values"][ci] = new_val
-        if column == "timer" and str(iid) in self._timer_text_ids:
-            try:
-                self._body_canvas.itemconfigure(self._timer_text_ids[str(iid)], text=new_val)
-                return
-            except Exception:
-                pass
-        self._schedule_redraw()
-
-    def item(self, iid, tags=None):
-        it = self._items_by_iid.get(str(iid))
-        if it is None:
-            return {}
-        if tags is not None:
-            new_tags = tuple(tags)
-            if it["tags"] != new_tags:
-                it["tags"] = new_tags
-                self._schedule_redraw()
-        return dict(it)
-
-    def see(self, iid):
-        it = self._items_by_iid.get(str(iid))
-        if it is None:
-            return
-        try:
-            idx = self._items.index(it)
-            total_h = max(1, len(self._items) * self.ROW_H)
-            view_h = max(1, int(self._body_canvas.winfo_height() or self.ROW_H * 6))
-            if total_h <= view_h:
-                return
-            y0 = idx * self.ROW_H
-            y1 = y0 + self.ROW_H
-            top_f, bot_f = self._body_canvas.yview()
-            top_y = top_f * total_h
-            bot_y = bot_f * total_h
-            if y0 < top_y:
-                self._body_canvas.yview_moveto(max(0.0, y0 / float(total_h)))
-            elif y1 > bot_y:
-                self._body_canvas.yview_moveto(max(0.0, (y1 - view_h) / float(total_h)))
-        except Exception:
-            pass
-
-    def selection(self):
-        if self._selected_iid is not None and self._selected_iid in self._items_by_iid:
-            return (self._selected_iid,)
-        return ()
-
-    def yview(self, *args):
-        return self._body_canvas.yview(*args)
-
-    def configure(self, cnf=None, **kw):
-        if "yscrollcommand" in kw:
-            self._body_canvas.configure(yscrollcommand=kw.pop("yscrollcommand"))
-        return super().configure(cnf, **kw)
-
-
 class MapleCastLiveBoardApp:
     def __init__(self, root):
         self.root = root
@@ -2959,6 +1826,9 @@ class MapleCastLiveBoardApp:
         if DiscordRemoteBot is not None:
             self._discord_bot = DiscordRemoteBot(callbacks={
                 "status": self._discord_cmd_status,
+                "summary": self._discord_cmd_summary,
+                "diagnostic": self._discord_cmd_diagnostic,
+                "update": self._discord_cmd_update,
                 "metrics": self._discord_cmd_metrics,
                 "metrics_rich": self._discord_cmd_metrics_rich,
                 "errors": self._discord_cmd_errors,
@@ -3076,6 +1946,23 @@ class MapleCastLiveBoardApp:
         self.guardian_auto_resume_var = tk.BooleanVar(value=True)
         self._guardian_auto_resume_cache = True
         self.guardian_auto_resume_var.trace_add("write", lambda *_: setattr(self, "_guardian_auto_resume_cache", bool(self.guardian_auto_resume_var.get())))
+        self.pc_alias_var = tk.StringVar(value="")
+        self._pc_alias_cache = ""
+        self.pc_alias_var.trace_add("write", lambda *_: setattr(self, "_pc_alias_cache", (self.pc_alias_var.get() or "").strip()))
+        self.schedule_pause_enabled_var = tk.BooleanVar(value=False)
+        self._schedule_pause_enabled_cache = False
+        self.schedule_pause_enabled_var.trace_add("write", lambda *_: setattr(self, "_schedule_pause_enabled_cache", bool(self.schedule_pause_enabled_var.get())))
+        self.schedule_pause_start_var = tk.StringVar(value="03:00")
+        self._schedule_pause_start_cache = "03:00"
+        self.schedule_pause_start_var.trace_add("write", lambda *_: setattr(self, "_schedule_pause_start_cache", (self.schedule_pause_start_var.get() or "03:00").strip()))
+        self.schedule_pause_end_var = tk.StringVar(value="03:30")
+        self._schedule_pause_end_cache = "03:30"
+        self.schedule_pause_end_var.trace_add("write", lambda *_: setattr(self, "_schedule_pause_end_cache", (self.schedule_pause_end_var.get() or "03:30").strip()))
+        self.watchdog_enabled_var = tk.BooleanVar(value=False)
+        self._watchdog_enabled_cache = False
+        self.watchdog_enabled_var.trace_add("write", lambda *_: setattr(self, "_watchdog_enabled_cache", bool(self.watchdog_enabled_var.get())))
+        self._notified_update_ver = None
+        self._watchdog_proc = None
         self.verify_minimap_ocr_var = tk.BooleanVar(value=True)
         self._verify_minimap_ocr_cache = True
         self.verify_minimap_ocr_var.trace_add("write", lambda *_: setattr(self, "_verify_minimap_ocr_cache", bool(self.verify_minimap_ocr_var.get())))
@@ -3193,7 +2080,24 @@ class MapleCastLiveBoardApp:
         self.start_emergency_hotkey_watcher()
         self._sync_discord_bot_state()
         self._sync_voice_agent_state()
+        self._clear_watchdog_clean_exit()
+        if self._watchdog_enabled_cache:
+            self.root.after(1500, self._ensure_watchdog_running)
+        if "--watchdog-restarted" in sys.argv:
+            self.log_event("🔄 Soni3Laws se reinició automáticamente por el Watchdog tras un cierre inesperado.")
+            self.root.after(3000, lambda: self._notify_discord(
+                f"🔄 Reinicio automático completado ({self._get_pc_display_name()})",
+                "Soni3Laws se cerró inesperadamente y el **Watchdog** volvió a abrir la aplicación automáticamente.",
+                color=0xF59E0B,
+            ))
         self.root.after(2500, lambda: self.check_and_prompt_update(manual=False))
+        if (
+            not self.cfg.get("onboarding_completed", False)
+            and not self.cfg.get("board_crop")
+            and not self.cfg.get("search_coords")
+            and not getattr(self, "_skip_auto_wizard", False)
+        ):
+            self.root.after(900, self._maybe_open_onboarding_wizard)
         if self._ai_enabled_cache and self._ai_autocalib_on_start_cache:
             self.root.after(2600, self._maybe_run_startup_autocalibration)
 
@@ -3280,6 +2184,11 @@ class MapleCastLiveBoardApp:
             ("guardian_enabled", self.guardian_enabled_var, True),
             ("guardian_pause_popup", self.guardian_pause_popup_var, True),
             ("guardian_auto_resume", self.guardian_auto_resume_var, True),
+            ("pc_alias", self.pc_alias_var, False),
+            ("schedule_pause_enabled", self.schedule_pause_enabled_var, True),
+            ("schedule_pause_start", self.schedule_pause_start_var, False),
+            ("schedule_pause_end", self.schedule_pause_end_var, False),
+            ("watchdog_enabled", self.watchdog_enabled_var, True),
             ("verify_minimap_ocr", self.verify_minimap_ocr_var, True),
             ("discord_webhook", self.discord_webhook_var, False),
             ("discord_bot_token", self.discord_bot_token_var, False),
@@ -3309,6 +2218,7 @@ class MapleCastLiveBoardApp:
     def _on_close(self):
         self.stop_requested = True
         self._bridge_closing = True
+        self._mark_watchdog_clean_exit()
         try:
             self._bridge_cmd_event.set()
         except Exception:
@@ -3369,6 +2279,11 @@ class MapleCastLiveBoardApp:
         self.cfg["guardian_enabled"] = bool(self.guardian_enabled_var.get())
         self.cfg["guardian_pause_popup"] = bool(self.guardian_pause_popup_var.get())
         self.cfg["guardian_auto_resume"] = bool(self.guardian_auto_resume_var.get())
+        self.cfg["pc_alias"] = (self.pc_alias_var.get() or "").strip()
+        self.cfg["schedule_pause_enabled"] = bool(self.schedule_pause_enabled_var.get())
+        self.cfg["schedule_pause_start"] = (self.schedule_pause_start_var.get() or "03:00").strip()
+        self.cfg["schedule_pause_end"] = (self.schedule_pause_end_var.get() or "03:30").strip()
+        self.cfg["watchdog_enabled"] = bool(self.watchdog_enabled_var.get())
         self.cfg["verify_minimap_ocr"] = bool(self.verify_minimap_ocr_var.get())
         self.cfg["discord_webhook"] = (self.discord_webhook_var.get() or "").strip()
         self.cfg["discord_bot_token"] = (self.discord_bot_token_var.get() or "").strip()
@@ -3395,6 +2310,8 @@ class MapleCastLiveBoardApp:
         self._sync_ai_supervisor_config()
         self._sync_discord_bot_state()
         self._sync_voice_agent_state()
+        if self._watchdog_enabled_cache:
+            self._ensure_watchdog_running()
         try:
             with open(LIVE_CONFIG_PATH, "w", encoding="utf-8") as f:
                 json.dump(self.cfg, f, indent=2, ensure_ascii=False)
@@ -4959,7 +3876,21 @@ class MapleCastLiveBoardApp:
             font=("Segoe UI", 8, "bold"), padx=12, pady=4,
         )
         w_sc.pack(side="left", padx=(8, 0))
-        self._bind_tooltip(btn_sc, "Copiar el script Tampermonkey v5.6 para pegarlo en el navegador")
+        self._bind_tooltip(btn_sc, "Copiar el script Tampermonkey v5.7 (con auto-actualización) para el navegador")
+        w_ck, btn_ck = self._make_btn(
+            c_row1, "Chequeo rápido", self.show_preflight_diagnostic_modal,
+            bg=T["EMERALD_BG"], fg=T["EMERALD_FG"], hover_bg=T["TEAL_BTN_HOVER"], border=T["EMERALD_BD"],
+            font=("Segoe UI", 8, "bold"), padx=12, pady=4,
+        )
+        w_ck.pack(side="left", padx=(8, 0))
+        self._bind_tooltip(btn_ck, "Verificar Web Bridge, juego visible, calibración, teclas y actualizador")
+        w_wz, btn_wz = self._make_btn(
+            c_row1, "Asistente inicial", self.open_onboarding_wizard,
+            bg=T["AMBER_BG"], fg=T["ACCENT"], hover_bg=T["CARD_ALT"], border=T["AMBER_BD"],
+            font=("Segoe UI", 8, "bold"), padx=10, pady=4,
+        )
+        w_wz.pack(side="left", padx=(8, 0))
+        self._bind_tooltip(btn_wz, "Abrir guía paso a paso (Tampermonkey → Teclas → Auto-Detectar)")
 
         c_row2 = tk.Frame(ccard, bg=CARD)
         c_row2.pack(fill="x", pady=(0, 6))
@@ -5030,6 +3961,29 @@ class MapleCastLiveBoardApp:
                 font=("Segoe UI", 8), cursor="hand2", bd=0, highlightthickness=0, anchor="w",
             ).grid(row=rp, column=cp, sticky="w", padx=(0, 12), pady=1)
 
+        sched_row = tk.Frame(pcard, bg=CARD)
+        sched_row.pack(fill="x", pady=(6, 0))
+        tk.Checkbutton(
+            sched_row, text="Pausa programada de", variable=self.schedule_pause_enabled_var,
+            bg=CARD, fg=SEC, selectcolor=T["CHECK_SELECT"],
+            activebackground=CARD, activeforeground=TEXT,
+            font=("Segoe UI", 8), cursor="hand2", bd=0, highlightthickness=0,
+        ).pack(side="left")
+        tk.Entry(
+            sched_row, textvariable=self.schedule_pause_start_var, width=6,
+            font=("Segoe UI", 8, "bold"), bg=INPUT_BG, fg=TEXT,
+            insertbackground=TEXT, bd=0, relief="flat", justify="center",
+            highlightbackground=INPUT_BD, highlightcolor=T["ACCENT"], highlightthickness=1,
+        ).pack(side="left", padx=5, ipady=2)
+        tk.Label(sched_row, text="a", font=("Segoe UI", 8), fg=MUTED, bg=CARD).pack(side="left")
+        tk.Entry(
+            sched_row, textvariable=self.schedule_pause_end_var, width=6,
+            font=("Segoe UI", 8, "bold"), bg=INPUT_BG, fg=TEXT,
+            insertbackground=TEXT, bd=0, relief="flat", justify="center",
+            highlightbackground=INPUT_BD, highlightcolor=T["ACCENT"], highlightthickness=1,
+        ).pack(side="left", padx=5, ipady=2)
+        tk.Label(sched_row, text="(descanso en ciudad, formato 24h)", font=("Segoe UI", 7), fg=MUTED, bg=CARD).pack(side="left", padx=(4, 0))
+
         gcard = tk.Frame(inner, bg=CARD, highlightbackground=BORDER, highlightthickness=1, padx=14, pady=12)
         gcard.pack(fill="x", padx=16, pady=(0, 8))
         self._settings_cards["guardian"] = gcard
@@ -5043,6 +3997,7 @@ class MapleCastLiveBoardApp:
             ("Salto anti-combate al cambiar de canal", self.combat_jump_cc_var),
             ("Pausar automáticamente si hay SOS activo", self.pause_on_sos_var),
             ("Activar Buff de Ciudad al regresar", self.auto_town_buff_f6_var),
+            ("Auto-reiniciar si la app se cierra por error (Watchdog)", self.watchdog_enabled_var),
         ):
             tk.Checkbutton(
                 gcard, text=txt, variable=var,
@@ -5066,6 +4021,14 @@ class MapleCastLiveBoardApp:
         dcard.pack(fill="x", padx=16, pady=(0, 8))
         self._settings_cards["discord"] = dcard
         tk.Label(dcard, text="Discord", font=("Segoe UI", 9, "bold"), fg=TEXT, bg=CARD, anchor="w").pack(fill="x", pady=(0, 6))
+
+        tk.Label(dcard, text="Etiqueta de esta PC (multi-PC, ej. PC-1 / Salus):", font=("Segoe UI", 8), fg=MUTED, bg=CARD, anchor="w").pack(fill="x")
+        tk.Entry(
+            dcard, textvariable=self.pc_alias_var,
+            font=("Segoe UI", 8), bg=INPUT_BG, fg=TEXT,
+            insertbackground=TEXT, bd=0, relief="flat",
+            highlightbackground=INPUT_BD, highlightcolor=T["ACCENT"], highlightthickness=1,
+        ).pack(fill="x", pady=(2, 8), ipady=3)
 
         tk.Label(dcard, text="Webhook URL:", font=("Segoe UI", 8), fg=MUTED, bg=CARD, anchor="w").pack(fill="x")
         tk.Entry(
@@ -5396,6 +4359,8 @@ class MapleCastLiveBoardApp:
         w_ac.pack(side="left", padx=(8, 0))
         w_sp, _ = self._make_btn(l_btns, "Exportar soporte", self.export_support_zip_dialog, bg=T["TEAL_BTN_BG"], fg=T["TEAL_BTN_FG"], hover_bg=T["TEAL_BTN_HOVER"], border=T["TEAL_BTN_BD"], font=("Segoe UI", 8, "bold"), padx=10, pady=4)
         w_sp.pack(side="right")
+        w_sd, _ = self._make_btn(l_btns, "Enviar a Discord", self.send_support_to_discord_dialog, bg=T["INDIGO_BTN_BG"], fg=T["INDIGO_BTN_FG"], hover_bg=T["INDIGO_BTN_HOVER"], border=T["INDIGO_BTN_BD"], font=("Segoe UI", 8, "bold"), padx=10, pady=4)
+        w_sd.pack(side="right", padx=(0, 8))
 
     def _sync_ai_supervisor_config(self):
         sup = getattr(self, "_ai_supervisor", None)
@@ -5753,6 +4718,72 @@ class MapleCastLiveBoardApp:
         if res and res.get("valid"):
             self.set_status("🔑 Licencia activada correctamente.", self._ui_colors["OK_FG"])
 
+    def _maybe_open_onboarding_wizard(self):
+        try:
+            if not self.root.winfo_viewable():
+                return
+            if self.cfg.get('onboarding_completed', False):
+                return
+            self.open_onboarding_wizard()
+        except Exception:
+            pass
+
+    def open_onboarding_wizard(self):
+        existing = getattr(self, '_onboarding_dialog', None)
+        if existing is not None:
+            try:
+                if existing.win.winfo_exists():
+                    existing.win.lift()
+                    existing.win.focus_force()
+                    return existing
+            except Exception:
+                pass
+        dlg = OnboardingWizardDialog(self, parent=self.root)
+        self._onboarding_dialog = dlg
+        return dlg
+
+    def send_support_to_discord_dialog(self):
+        wh, tok, cid = self._get_discord_creds()
+        if not wh and not (tok and cid):
+            messagebox.showwarning(
+                'Discord no configurado',
+                'Configura tu Webhook URL o Bot Token + Channel ID en Ajustes → Discord para enviar soporte en 1 clic.',
+            )
+            return
+        self.set_status('📦 Preparando y enviando soporte a Discord...', self._ui_colors['INFO_FG'])
+        hwid = license_manager.get_machine_hwid() if license_manager is not None else ''
+        pc_lbl = self._get_pc_display_name()
+        theme_nm = self._get_theme_name()
+
+        def _worker():
+            try:
+                ok, detail, added = send_support_bundle_to_discord(
+                    DATA_DIR,
+                    pc_name=pc_lbl,
+                    app_version=APP_VERSION,
+                    hwid=hwid,
+                    theme=theme_nm,
+                    cv_ok=CV_VISION,
+                    webhook_url=wh,
+                    bot_token=tok,
+                    channel_id=cid,
+                )
+                if ok:
+                    self.set_status(f'✅ Soporte enviado a Discord ({len(added)} archivos).', self._ui_colors['OK_FG'])
+                    self._safe_ui(lambda: messagebox.showinfo(
+                        'Soporte enviado',
+                        f'Paquete de soporte ({len(added)} archivo(s)) enviado a Discord correctamente.\n'
+                        'Webhooks, tokens, API keys y licencia fueron omitidos por seguridad.',
+                    ))
+                else:
+                    self.set_status(f'❌ Error enviando soporte: {detail}', '#F87171')
+                    self._safe_ui(lambda d=detail: messagebox.showerror('Error enviando soporte', str(d)))
+            except Exception as ex:
+                self.set_status(f'❌ Error enviando soporte: {ex}', '#F87171')
+                self._safe_ui(lambda e=ex: messagebox.showerror('Error enviando soporte', str(e)))
+
+        threading.Thread(target=_worker, daemon=True).start()
+
     def export_support_zip_dialog(self):
         default_name = f"soporte_maplecast_{time.strftime('%Y%m%d_%H%M%S')}.zip"
         out_path = filedialog.asksaveasfilename(
@@ -5794,6 +4825,7 @@ class MapleCastLiveBoardApp:
             return None
 
     def _restart_application(self, exe_swap_script=None):
+        self._mark_watchdog_clean_exit()
         try:
             import subprocess
             if exe_swap_script:
@@ -5922,6 +4954,15 @@ class MapleCastLiveBoardApp:
 
                 self._safe_ui(_highlight)
                 self.set_status(f"Nueva versión v{rv} disponible — pulsa Actualizar.", "#34D399")
+                if not manual and rv != getattr(self, "_notified_update_ver", None):
+                    self._notified_update_ver = rv
+                    pc_lbl = self._get_pc_display_name()
+                    self._notify_discord(
+                        f"⬇️ Nueva versión v{rv} disponible ({pc_lbl})",
+                        f"Versión actual: **v{lv}** → Nueva: **v{rv}**\n{notes}\n\n"
+                        "Envía `!actualizar si` para instalarla automáticamente (cuando esté detenida) o pulsa **Actualizar** en la app.",
+                        color=0x38BDF8,
+                    )
 
                 if manual:
                     def _ask_and_apply():
@@ -7868,7 +6909,7 @@ class MapleCastLiveBoardApp:
             T = getattr(self, "_ui_colors", UI_THEMES["dark"])
             if hasattr(self, "discord_status_lbl"):
                 if tok and cid:
-                    txt, fg = "🟢 Bot Discord activo (!estado, !foto, !metricas, !errores, !aprendizaje, !terminar, !pausar, !reanudar)", T["OK_FG"]
+                    txt, fg = "🟢 Bot Discord activo (!estado, !resumen, !chequeo, !actualizar, !metricas, !errores, !terminar, !pausar, !reanudar)", T["OK_FG"]
                 elif wh:
                     txt, fg = "🟢 Webhook Discord configurado (alertas con foto activas).", T["OK_FG"]
                 else:
@@ -8030,7 +7071,7 @@ class MapleCastLiveBoardApp:
             cd_map[dedup_key] = now
 
         img_bytes, cv_state = self._capture_error_snapshot_and_diag()
-        pc_name = getattr(self, "_pc_name", "PC")
+        pc_name = self._get_pc_display_name()
         map_txt = str(map_label or getattr(self, "current_map_label", None) or "Desconocido")
         if target_ch is not None:
             ch_txt = str(target_ch) if isinstance(target_ch, str) else f"CH. {target_ch}"
@@ -8093,7 +7134,209 @@ class MapleCastLiveBoardApp:
 
         threading.Thread(target=_test, daemon=True).start()
 
+    def _get_pc_display_name(self):
+        alias = str(getattr(self, "_pc_alias_cache", "") or "").strip()
+        return alias or str(getattr(self, "_pc_name", "PC") or "PC")
+
+    def _watchdog_flag_path(self):
+        return os.path.join(DATA_DIR, "watchdog_clean_exit.flag")
+
+    def _mark_watchdog_clean_exit(self):
+        try:
+            os.makedirs(DATA_DIR, exist_ok=True)
+            with open(self._watchdog_flag_path(), "w", encoding="utf-8") as f:
+                f.write(str(time.time()))
+            return True
+        except Exception:
+            return False
+
+    def _clear_watchdog_clean_exit(self):
+        try:
+            p = self._watchdog_flag_path()
+            if os.path.exists(p):
+                os.remove(p)
+        except Exception:
+            pass
+
+    def _watchdog_script_content(self, pid):
+        flag_p = self._watchdog_flag_path().replace("'", "''")
+        log_p = os.path.join(DATA_DIR, "watchdog_restarts.log").replace("'", "''")
+        cwd_p = (DATA_DIR if getattr(sys, "frozen", False) else APP_DIR).replace("'", "''")
+        if getattr(sys, "frozen", False):
+            exe_p = sys.executable.replace("'", "''")
+            args_ps = "'--watchdog-restarted'"
+        else:
+            exe_p = sys.executable.replace("'", "''")
+            scr_p = os.path.abspath(__file__).replace("'", "''")
+            args_ps = f"@('{scr_p}', '--watchdog-restarted')"
+        return (
+            f"$targetPid = {int(pid)}\n"
+            f"$flagPath = '{flag_p}'\n"
+            f"$logPath = '{log_p}'\n"
+            f"$workDir = '{cwd_p}'\n"
+            "try { Wait-Process -Id $targetPid -ErrorAction SilentlyContinue } catch {}\n"
+            "Start-Sleep -Seconds 3\n"
+            "if (Test-Path $flagPath) { exit 0 }\n"
+            "$now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()\n"
+            "$recent = @()\n"
+            "if (Test-Path $logPath) {\n"
+            "  $recent = Get-Content $logPath | ForEach-Object { [long]$_ } | Where-Object { ($now - $_) -lt 600 }\n"
+            "}\n"
+            "if ($recent.Count -ge 3) { exit 0 }\n"
+            "$recent = @($recent) + $now\n"
+            "$recent | Set-Content -Path $logPath -Encoding ASCII\n"
+            f"Start-Process -FilePath '{exe_p}' -ArgumentList {args_ps} -WorkingDirectory $workDir\n"
+        )
+
+    def _ensure_watchdog_running(self):
+        if not getattr(self, "_watchdog_enabled_cache", False):
+            return False
+        proc = getattr(self, "_watchdog_proc", None)
+        if proc is not None and proc.poll() is None:
+            return True
+        if os.name != "nt":
+            return False
+        try:
+            import subprocess
+            os.makedirs(DATA_DIR, exist_ok=True)
+            self._clear_watchdog_clean_exit()
+            ps_path = os.path.join(DATA_DIR, "watchdog_guard.ps1")
+            with open(ps_path, "w", encoding="utf-8") as f:
+                f.write(self._watchdog_script_content(os.getpid()))
+            cflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+            self._watchdog_proc = subprocess.Popen(
+                ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File", ps_path],
+                creationflags=cflags,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                close_fds=True,
+            )
+            self.log_event("🛡️ Watchdog activo: reiniciará Soni3Laws si se cierra por error.")
+            return True
+        except Exception as e:
+            self.log_event(f"⚠️ No se pudo iniciar Watchdog: {e}")
+            return False
+
+    def run_preflight_diagnostic(self):
+        """Autodiagnóstico rápido de Soni3Laws antes de iniciar rondas."""
+        checks = []
+        now = time.time()
+        last_ts = float(getattr(self, "_bridge_ts", 0.0) or 0.0)
+        sver = _parse_bridge_version(getattr(self, "_bridge_script_source", ""))
+        ver_str = f"v{sver[0]}.{sver[1]}" if sver != (0, 0) else "sin detectar"
+        if last_ts > 0 and (now - last_ts) <= BRIDGE_STALE_SEC:
+            wname = getattr(self, "_bridge_worker", "") or "Auto"
+            if sver >= (5, 7):
+                checks.append({"status": "ok", "name": "Web Bridge & Script", "detail": f"Conectado ({wname}) · Tampermonkey {ver_str} con auto-update"})
+            elif sver >= REQUIRED_USERSCRIPT_MIN_VER:
+                checks.append({"status": "ok", "name": "Web Bridge & Script", "detail": f"Conectado ({wname}) · {ver_str} (pega v5.7 una vez para auto-update)"})
+            else:
+                checks.append({"status": "warn", "name": "Web Bridge & Script", "detail": f"Script antiguo ({ver_str}) — pulsa 'Copiar Script' (v5.7)"})
+        else:
+            checks.append({"status": "warn", "name": "Web Bridge & Script", "detail": "Sin señal reciente de inaribot.io (abre o recarga la pestaña)"})
+
+        try:
+            game_ok = (self.detect_game_viewport_live() is not None) or self._is_any_game_surface_visible()
+        except Exception:
+            game_ok = False
+        checks.append({
+            "status": "ok" if game_ok else "warn",
+            "name": "Juego visible",
+            "detail": "MapleStory detectado en pantalla" if game_ok else "No visible ahora (deja la ventana descubierta o usa Auto-Detectar)",
+        })
+
+        cal_ok, _cal_txt, cal_miss = self.get_calibration_summary()
+        checks.append({
+            "status": "ok" if cal_ok else "warn",
+            "name": "Calibración",
+            "detail": "Completa (Web, Juego, SEARCH y Canales)" if cal_ok else f"Pendiente: {', '.join(cal_miss)}",
+        })
+
+        keys_detail = (
+            f"Frenzy={self._get_keybind('_frenzy_key_cache', 'space')} · "
+            f"FSR={self._get_keybind('_fsr_key_cache', '2')} · "
+            f"CH={self.channel_key_var.get().strip() or '|'} · "
+            f"Town={self._get_keybind('_town_key_cache', '1')} · "
+            f"Fam={self._get_keybind('_familiar_key_cache', 'f7')} · "
+            f"F6={self._get_keybind('_town_buff_f6_key_cache', 'f6')} · "
+            f"Pasiva={self._get_keybind('_passive_skill_key_cache', '5')}"
+        )
+        checks.append({"status": "ok", "name": "Teclas del juego", "detail": keys_detail})
+
+        upd = self._import_updater()
+        upd_src = ""
+        if upd is not None:
+            try:
+                upd_src = str(upd.load_update_config(DATA_DIR).get("source") or "").strip()
+            except Exception:
+                upd_src = ""
+        checks.append({
+            "status": "ok" if upd_src else "warn",
+            "name": "Actualizador",
+            "detail": f"v{APP_VERSION} · Fuente automática activa" if upd_src else f"v{APP_VERSION} · Sin URL configurada",
+        })
+
+        wh, tok, cid = self._get_discord_creds()
+        disc_txt = "Bot activo" if (tok and cid) else ("Webhook activo" if wh else "Sin configurar")
+        grd_txt = "ON" if getattr(self, "_guardian_enabled_cache", False) else "OFF"
+        wd_txt = "ON" if getattr(self, "_watchdog_enabled_cache", False) else "OFF"
+        checks.append({
+            "status": "ok",
+            "name": "Supervisión",
+            "detail": f"Equipo: {self._get_pc_display_name()} · Discord: {disc_txt} · Guardián: {grd_txt} · Watchdog: {wd_txt}",
+        })
+        return checks
+
+    def format_preflight_report(self):
+        icons = {"ok": "✅", "warn": "⚠️", "err": "❌"}
+        lines = [f"**Chequeo rápido — {self._get_pc_display_name()} (v{APP_VERSION})**"]
+        for item in self.run_preflight_diagnostic():
+            ic = icons.get(item.get("status"), "•")
+            lines.append(f"{ic} **{item['name']}:** {item['detail']}")
+        return "\n".join(lines)
+
+    def show_preflight_diagnostic_modal(self):
+        T = getattr(self, "_ui_colors", UI_THEMES["dark"])
+        win = tk.Toplevel(self.root)
+        win.title(f"Chequeo rápido — {APP_NAME}")
+        win.configure(bg=T["BG"])
+        win.geometry("540x360")
+        win.resizable(False, False)
+        win.transient(self.root)
+
+        hdr = tk.Frame(win, bg=T["BG"], padx=16, pady=12)
+        hdr.pack(fill="x")
+        tk.Label(hdr, text="Chequeo rápido del sistema", font=("Segoe UI", 11, "bold"), fg=T["TEXT"], bg=T["BG"], anchor="w").pack(fill="x")
+        tk.Label(hdr, text=f"{self._get_pc_display_name()} · v{APP_VERSION}", font=("Segoe UI", 8), fg=T["MUTED"], bg=T["BG"], anchor="w").pack(fill="x")
+
+        body = tk.Frame(win, bg=T["BG"], padx=16)
+        body.pack(fill="both", expand=True)
+
+        def _populate():
+            for w in body.winfo_children():
+                w.destroy()
+            icons = {"ok": ("●", T["OK_FG"]), "warn": ("●", T["WARN_FG"]), "err": ("●", T["ERR_FG"])}
+            for item in self.run_preflight_diagnostic():
+                dot, fg_c = icons.get(item["status"], ("●", T["MUTED"]))
+                row = tk.Frame(body, bg=T["CARD"], highlightbackground=T["BORDER"], highlightthickness=1, padx=10, pady=6)
+                row.pack(fill="x", pady=(0, 6))
+                tk.Label(row, text=dot, font=("Segoe UI", 10, "bold"), fg=fg_c, bg=T["CARD"]).pack(side="left", padx=(0, 8))
+                col = tk.Frame(row, bg=T["CARD"])
+                col.pack(side="left", fill="x", expand=True)
+                tk.Label(col, text=item["name"], font=("Segoe UI", 8, "bold"), fg=T["TEXT"], bg=T["CARD"], anchor="w").pack(fill="x")
+                tk.Label(col, text=item["detail"], font=("Segoe UI", 7), fg=T["SEC"], bg=T["CARD"], anchor="w", wraplength=455, justify="left").pack(fill="x")
+
+        _populate()
+        foot = tk.Frame(win, bg=T["BG"], padx=16, pady=12)
+        foot.pack(fill="x")
+        w_cl, _ = self._make_btn(foot, "Cerrar", win.destroy, bg=T["BTN_BG"], fg=T["BTN_FG"], hover_bg=T["BTN_HOVER"], border=T["BTN_BD"], padx=12, pady=4)
+        w_cl.pack(side="right")
+        w_re, _ = self._make_btn(foot, "Re-comprobar", _populate, bg=T["BLUE_BG"], fg=T["BLUE_FG"], hover_bg=T["BLUE_HOVER"], border=T["BLUE_BD"], padx=12, pady=4)
+        w_re.pack(side="right", padx=(0, 8))
+
     def _discord_cmd_status(self):
+        pc_lbl = self._get_pc_display_name()
         st = "🟢 Ejecutando" if self.is_running else "⏸ En pausa"
         if self.is_running and getattr(self, "_stop_after_round", False):
             st += " · ⏳ Parará al fin de ronda"
@@ -8102,11 +7345,126 @@ class MapleCastLiveBoardApp:
             nm = len(self.entries)
             done = sum(1 for e in self.entries if e.status == "Casteado")
         return (
+            f"**Equipo:** {pc_lbl} (`v{APP_VERSION}`)\n"
             f"**Estado:** {st}\n"
             f"**Ronda:** #{self.round_counter} · **Progreso:** {done}/{nm} mapas\n"
             f"**Ubicación:** {self.current_map_label or 'Desconocido'} ({ch})\n"
             f"**FSR:** {self._last_fsr_pill_text}"
         )
+
+    def _discord_cmd_summary(self):
+        pc_lbl = self._get_pc_display_name()
+        worker_lbl = getattr(self, "_bridge_worker", "") or getattr(self, "_worker_filter_cache", "Auto") or "Auto"
+        st = "🟢 Activo" if self.is_running else "⏸ En pausa"
+        if self.is_running and getattr(self, "_stop_after_round", False):
+            st += " (fin de ronda)"
+        ch = f"CH.{self.current_channel}" if self.current_channel is not None else "--"
+        with self._entries_lock:
+            nm = len(self.entries)
+            done = sum(1 for e in self.entries if e.status == "Casteado")
+            errs = sum(1 for e in self.entries if "error" in (e.status or "").lower())
+        metrics = getattr(self, "_metrics", None)
+        tot_err = (metrics.maps_failed + metrics.channels_failed) if metrics is not None else errs
+        sched = ""
+        if getattr(self, "_schedule_pause_enabled_cache", False):
+            sched = f"\n**Pausa programada:** `{self._schedule_pause_start_cache}`–`{self._schedule_pause_end_cache}`"
+        return (
+            f"🖥️ **{pc_lbl}** · Cuenta: `{worker_lbl}` · `v{APP_VERSION}`\n"
+            f"**Estado:** {st} · **Ronda:** #{self.round_counter} ({done}/{nm} mapas)\n"
+            f"**Ubicación:** {self.current_map_label or 'Sin detectar'} ({ch}) · **FSR:** {self._last_fsr_pill_text}\n"
+            f"**Errores sesión:** {tot_err}{sched}"
+        )
+
+    def _discord_cmd_diagnostic(self):
+        return self.format_preflight_report()
+
+    def _discord_cmd_update(self, arg=""):
+        upd = self._import_updater()
+        if upd is None:
+            return "❌ No se encontró el módulo `updater.py`."
+        pc_lbl = self._get_pc_display_name()
+        res = upd.check_for_update(DATA_DIR, current_version=APP_VERSION, timeout=8)
+        status = res.get("status")
+        if status == "up_to_date":
+            return f"✅ **{pc_lbl}** ya está en la última versión (`v{res.get('local_version', APP_VERSION)}`)."
+        if status in ("error", "unconfigured"):
+            return f"⚠️ No se pudo comprobar actualización en **{pc_lbl}**: {res.get('error') or 'Fuente no configurada'}"
+        rv = res.get("remote_version", "")
+        lv = res.get("local_version", APP_VERSION)
+        notes = res.get("notes") or "Mejoras y correcciones."
+        confirm_tokens = ("si", "sí", "yes", "aplicar", "apply", "confirm", "now")
+        if str(arg or "").strip().lower() not in confirm_tokens:
+            return (
+                f"⬇️ **{pc_lbl}** tiene actualización disponible: `v{lv}` → **`v{rv}`**\n"
+                f"**Novedades:** {notes}\n\n"
+                "Envía `!actualizar si` para descargar e instalar automáticamente."
+            )
+        if self.is_running:
+            return (
+                f"⚠️ **{pc_lbl}** tiene una ronda en curso.\n"
+                "Envía `!terminar` (o `!pausar`) primero y luego `!actualizar si`."
+            )
+
+        def _do_remote_update():
+            ok, msg = upd.apply_update(DATA_DIR, res)
+            if ok:
+                self._notify_discord(
+                    f"✅ Actualización v{rv} instalada ({pc_lbl})",
+                    f"{msg}\nReiniciando Soni3Laws automáticamente...",
+                    color=0x10B981,
+                )
+                swap_sc = res.get("_exe_swap_script")
+                self._safe_ui(lambda sc=swap_sc: self._restart_application(exe_swap_script=sc))
+            else:
+                self._notify_discord(
+                    f"❌ Error actualizando ({pc_lbl})",
+                    str(msg),
+                    color=0xEF4444,
+                )
+
+        threading.Thread(target=_do_remote_update, daemon=True).start()
+        return f"⬇️ Descargando e instalando **`v{rv}`** en **{pc_lbl}**... Te aviso cuando reinicie."
+
+    def _wait_if_scheduled_pause(self):
+        """Si está dentro de la ventana de pausa programada, descansa en ciudad hasta salir."""
+        if not getattr(self, "_schedule_pause_enabled_cache", False):
+            return False
+        s_txt = getattr(self, "_schedule_pause_start_cache", "03:00")
+        e_txt = getattr(self, "_schedule_pause_end_cache", "03:30")
+        start_hm = parse_hhmm(s_txt)
+        end_hm = parse_hhmm(e_txt)
+        if not start_hm or not end_hm:
+            return False
+        lt = time.localtime()
+        if not is_time_in_pause_window((lt.tm_hour, lt.tm_min), start_hm, end_hm):
+            return False
+        self.log_event(f"🕒 Pausa programada activa ({s_txt} – {e_txt}) -> esperando en ciudad.")
+        self._notify_discord(
+            f"🕒 Pausa programada activa ({self._get_pc_display_name()})",
+            f"Descansando en ciudad durante la ventana **{s_txt} – {e_txt}**.",
+            color=0x38BDF8,
+        )
+        while self.is_running and not self.stop_requested:
+            lt = time.localtime()
+            if not is_time_in_pause_window((lt.tm_hour, lt.tm_min), start_hm, end_hm):
+                break
+            if self._is_familiar_recharge_due():
+                self.recharge_familiars_f7(reason="auto")
+            if hasattr(self, "_guardian_check_tick"):
+                self._guardian_check_tick(in_town_wait=True)
+            self.set_status(f"🕒 Pausa programada ({s_txt}–{e_txt}) · esperando reanudar...", "#94A3B8")
+            for _ in range(10):
+                if self.stop_requested or not self.is_running:
+                    break
+                time.sleep(0.5)
+        if self.is_running and not self.stop_requested:
+            self.log_event("▶️ Pausa programada finalizada -> reanudando recorridos.")
+            self._notify_discord(
+                f"▶️ Pausa programada finalizada ({self._get_pc_display_name()})",
+                "Volviendo a ejecutar los recorridos automáticamente.",
+                color=0x10B981,
+            )
+        return True
 
     def _discord_cmd_metrics(self):
         return self._metrics.format_text_report() if getattr(self, "_metrics", None) is not None else "Métricas no disponibles."
@@ -13768,6 +13126,14 @@ class MapleCastLiveBoardApp:
                 if not self._auto_repeat_cache:
                     break
 
+                if self._wait_if_scheduled_pause():
+                    if not self.is_running or self.stop_requested:
+                        self._emit_stop_status()
+                        break
+                    self.round_counter += 1
+                    auto_repeat_round = True
+                    continue
+
                 # Si la cuenta seleccionada está conectada al Web Bridge pero tiene 0 mapas (ej. SALUS PAUSED),
                 # esperar en modo standby revisando cada ~2.5s para arrancar al instante apenas le asignen un mapa.
                 if empty_round and self._bridge_payload is not None and (time.time() - self._bridge_ts) <= BRIDGE_STALE_SEC:
@@ -13812,6 +13178,8 @@ class MapleCastLiveBoardApp:
                     if hasattr(self, "_guardian_check_tick"):
                         self._guardian_check_tick(in_town_wait=True)
                     if self.stop_requested:
+                        break
+                    if self._wait_if_scheduled_pause():
                         break
                     rem = int(max(0, round(self.next_cycle_timestamp - time.time())))
                     if rem <= 0:

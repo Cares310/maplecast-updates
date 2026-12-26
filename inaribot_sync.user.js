@@ -1,9 +1,11 @@
 // ==UserScript==
 // @name         InariBot to Soni3Laws Live Bridge
 // @namespace    http://tampermonkey.net/
-// @version      5.6
+// @version      5.7
 // @description  Extrae en tiempo real regiones, mapas (incl. Burning y etiquetas <Main Process 1> sin escapar), canales (CH.1-31), solicitudes FSR (priorizando ChXX explícito), alertas rojas/quejas, SOS y separación estricta por cuenta/worker (incl. workers vacíos/PAUSED como SALUS 0 maps · 0 ch) desde inaribot.io/worker y pulsa automáticamente ✓ +FSR (.fsr-row .fa) de forma instantánea (long-poll) SOLO dentro de la sección del worker correspondiente.
 // @author       MaxiV Studio
+// @updateURL    https://raw.githubusercontent.com/Cares310/maplecast-updates/main/inaribot_sync.user.js
+// @downloadURL  https://raw.githubusercontent.com/Cares310/maplecast-updates/main/inaribot_sync.user.js
 // @match        https://inaribot.io/*
 // @match        http://inaribot.io/*
 // @grant        GM_xmlhttpRequest
