@@ -198,7 +198,7 @@ LIVE_REFRESH_INTERVAL_SEC = 15.0
 BRIDGE_STALE_SEC = 120.0
 BRIDGE_CMD_TTL_SEC = 180.0
 APP_NAME = "Soni3Laws"
-APP_VERSION = "1.2.5"
+APP_VERSION = "1.2.6"
 REQUIRED_USERSCRIPT_MIN_VER = (5, 6)
 PRIORITY_WATCH_ROUNDS = 2
 MAX_CONSECUTIVE_ABORTED_ROUNDS = 3
@@ -2007,8 +2007,8 @@ class MapleCastLiveBoardApp:
         self.ai_api_key_var = tk.StringVar(value="")
         self._ai_api_key_cache = ""
         self.ai_api_key_var.trace_add("write", lambda *_: setattr(self, "_ai_api_key_cache", (self.ai_api_key_var.get() or "").strip()))
-        self.ai_autocalib_on_start_var = tk.BooleanVar(value=False)
-        self._ai_autocalib_on_start_cache = False
+        self.ai_autocalib_on_start_var = tk.BooleanVar(value=True)
+        self._ai_autocalib_on_start_cache = True
         self.ai_autocalib_on_start_var.trace_add("write", lambda *_: setattr(self, "_ai_autocalib_on_start_cache", bool(self.ai_autocalib_on_start_var.get())))
 
         # Agente de Voz Bidireccional (Etapa 4: Telegram & Discord + whitelist estricta)
@@ -2098,7 +2098,7 @@ class MapleCastLiveBoardApp:
             and not getattr(self, "_skip_auto_wizard", False)
         ):
             self.root.after(900, self._maybe_open_onboarding_wizard)
-        if self._ai_enabled_cache and self._ai_autocalib_on_start_cache:
+        if self._ai_autocalib_on_start_cache:
             self.root.after(2600, self._maybe_run_startup_autocalibration)
 
     # ------------------------------------------------------------------
@@ -2202,7 +2202,6 @@ class MapleCastLiveBoardApp:
             ("ai_model", self.ai_model_var, False),
             ("ai_base_url", self.ai_base_url_var, False),
             ("ai_api_key", self.ai_api_key_var, False),
-            ("ai_autocalib_on_start", self.ai_autocalib_on_start_var, True),
             ("voice_enabled", self.voice_enabled_var, True),
             ("voice_name", self.voice_name_var, False),
             ("voice_stt_provider", self.voice_stt_provider_var, False),
@@ -2214,6 +2213,10 @@ class MapleCastLiveBoardApp:
         ):
             if k in data:
                 var.set(bool(data[k]) if is_bool else str(data[k] or ""))
+        if "auto_calibrate_on_start" in data:
+            self.ai_autocalib_on_start_var.set(bool(data["auto_calibrate_on_start"]))
+        elif data.get("ai_autocalib_on_start") is True:
+            self.ai_autocalib_on_start_var.set(True)
 
     def _on_close(self):
         self.stop_requested = True
@@ -2297,6 +2300,7 @@ class MapleCastLiveBoardApp:
         self.cfg["ai_model"] = (self.ai_model_var.get() or "").strip()
         self.cfg["ai_base_url"] = (self.ai_base_url_var.get() or "").strip()
         self.cfg["ai_api_key"] = (self.ai_api_key_var.get() or "").strip()
+        self.cfg["auto_calibrate_on_start"] = bool(self.ai_autocalib_on_start_var.get())
         self.cfg["ai_autocalib_on_start"] = bool(self.ai_autocalib_on_start_var.get())
         self.cfg["voice_enabled"] = bool(self.voice_enabled_var.get())
         self.cfg["voice_name"] = (self.voice_name_var.get() or "es-MX-DaliaNeural").strip()
@@ -3920,6 +3924,16 @@ class MapleCastLiveBoardApp:
             font=("Segoe UI", 8), cursor="hand2", bd=0, highlightthickness=0, anchor="w",
         ).pack(fill="x", pady=(2, 0))
 
+        tk.Checkbutton(
+            ccard,
+            text="Auto-calibrar juego, buscador (W) y canales (|) al abrir la app",
+            variable=self.ai_autocalib_on_start_var,
+            command=self.save_config,
+            bg=CARD, fg=SEC, selectcolor=T["CHECK_SELECT"],
+            activebackground=CARD, activeforeground=TEXT,
+            font=("Segoe UI", 8), cursor="hand2", bd=0, highlightthickness=0, anchor="w",
+        ).pack(fill="x", pady=(2, 0))
+
         # --- Tarjeta Recorrido, Familiars y Pasiva ---
         pcard = tk.Frame(inner, bg=CARD, highlightbackground=BORDER, highlightthickness=1, padx=14, pady=12)
         pcard.pack(fill="x", padx=16, pady=(0, 8))
@@ -4183,8 +4197,9 @@ class MapleCastLiveBoardApp:
         w_eye.pack(side="left", padx=(6, 0))
 
         tk.Checkbutton(
-            aicard, text="Autocalibrar al iniciar",
+            aicard, text="Autocalibrar al iniciar (OpenCV + IA si está activa)",
             variable=self.ai_autocalib_on_start_var,
+            command=self.save_config,
             bg=CARD, fg=SEC, selectcolor=T["CHECK_SELECT"],
             activebackground=CARD, activeforeground=TEXT,
             font=("Segoe UI", 8), cursor="hand2", bd=0, highlightthickness=0, anchor="w",
@@ -4455,17 +4470,58 @@ class MapleCastLiveBoardApp:
 
         threading.Thread(target=_worker, daemon=True).start()
 
-    def _maybe_run_startup_autocalibration(self):
+    def _maybe_run_startup_autocalibration(self, _sync_for_test=False):
         if self.is_running or self.stop_requested:
             return
-        sup = getattr(self, "_ai_supervisor", None)
-        if sup is None or not self._ai_enabled_cache or not self._ai_autocalib_on_start_cache:
+        if not self._ai_autocalib_on_start_cache:
             return
-        ok_cfg, _ = sup.is_configured()
-        if not ok_cfg:
+        try:
+            if not self.root.winfo_viewable():
+                return
+        except Exception:
             return
-        self.log_event("🤖 Autocalibración inicial (IA + CV) disparada al abrir la app.")
-        self.auto_calibrate_game_and_channels(use_ai_assist=True)
+        dlg = getattr(self, "_onboarding_dialog", None)
+        if dlg is not None:
+            try:
+                if dlg.win.winfo_exists():
+                    return
+            except Exception:
+                pass
+
+        def _check_and_run():
+            try:
+                game_visible = bool(
+                    self.detect_game_viewport_live(save_focus_if_missing=False) is not None
+                    or self._get_auto_game_window_box() is not None
+                    or self._is_any_game_surface_visible()
+                )
+            except Exception:
+                game_visible = False
+            if self.is_running or self.stop_requested:
+                return
+            if not game_visible:
+                self.log_event(
+                    "ℹ️ Auto-calibración inicial omitida: MapleStory no está visible en pantalla. "
+                    "Abre el juego y pulsa 'Auto-Detectar'."
+                )
+                return
+            sup = getattr(self, "_ai_supervisor", None)
+            ai_ready = False
+            if sup is not None and self._ai_enabled_cache:
+                try:
+                    ai_ready = bool(sup.is_configured()[0])
+                except Exception:
+                    ai_ready = False
+            if ai_ready:
+                self.log_event("🤖 Autocalibración inicial (OpenCV + IA) disparada al abrir la app.")
+            else:
+                self.log_event("🔍 Autocalibración inicial (OpenCV) disparada al abrir la app.")
+            self.auto_calibrate_game_and_channels(use_ai_assist=ai_ready)
+
+        if _sync_for_test:
+            _check_and_run()
+        else:
+            threading.Thread(target=_check_and_run, daemon=True).start()
 
     def _ai_locate_and_refine_world_map(self, full_img, ox=0, oy=0):
         """Localiza World Map SEARCH con IA [0..1000] y refina al píxel con OpenCV en ROI local."""
@@ -8827,33 +8883,46 @@ class MapleCastLiveBoardApp:
         return (ok, saw_dark) if return_saw_dark else ok
 
     def wait_for_channel_transition(self, max_wait=3.6, post_bright_wait=0.11):
-        """Espera el cambio de canal y devuelve (ok, saw_dark) para saber si hubo fade negro real."""
+        """Espera el cambio de canal y devuelve (ok, saw_dark) distinguiendo fade negro uniforme de mapas oscuros."""
         start_t = time.time()
         fx, fy = self._get_safe_game_focus_coords()
-        left, top = max(0, int(fx - 40)), max(0, int(fy - 40))
+        pw, ph = 360, 220
+        try:
+            sw, sh = pyautogui.size()
+            left = max(0, min(int(sw) - pw, int(fx - pw // 2))) if sw > pw else 0
+            top = max(0, min(int(sh) - ph, int(fy - ph // 2))) if sh > ph else 0
+            grab_w = min(pw, int(sw)) if sw > 0 else pw
+            grab_h = min(ph, int(sh)) if sh > 0 else ph
+        except Exception:
+            left, top = max(0, int(fx - pw // 2)), max(0, int(fy - ph // 2))
+            grab_w, grab_h = pw, ph
         saw_dark = False
-        last_lum = None
+        last_black_fade = False
         try:
             with mss.MSS() as sct:
                 time.sleep(0.22)
                 while (time.time() - start_t) < max_wait and not self.stop_requested:
-                    shot = sct.grab({"left": left, "top": top, "width": 80, "height": 80})
-                    patch = Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX").resize((16, 16))
+                    shot = sct.grab({"left": left, "top": top, "width": grab_w, "height": grab_h})
+                    patch = Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX").resize((24, 16))
                     pxs = list(patch.getdata())
-                    avg_lum = sum(0.299 * r + 0.587 * g + 0.114 * b for r, g, b in pxs) / len(pxs)
-                    last_lum = avg_lum
-                    if avg_lum < 18.0:
+                    lums = [0.299 * r + 0.587 * g + 0.114 * b for r, g, b in pxs]
+                    avg_lum = sum(lums) / len(lums)
+                    var_lum = sum((lv - avg_lum) ** 2 for lv in lums) / len(lums)
+                    std_lum = var_lum ** 0.5
+                    is_black_fade = (avg_lum < 14.0 and std_lum < 10.0)
+                    last_black_fade = is_black_fade
+                    if is_black_fade:
                         saw_dark = True
-                    elif saw_dark and avg_lum >= 20.0:
+                    elif saw_dark and not is_black_fade:
                         time.sleep(post_bright_wait)
                         return (True, True)
-                    elif (time.time() - start_t) >= 0.85 and not saw_dark and avg_lum >= 20.0:
+                    elif (time.time() - start_t) >= 0.85 and not saw_dark and not is_black_fade:
                         return (True, False)
                     time.sleep(0.045)
         except Exception:
             time.sleep(0.25)
             return (not self.stop_requested, False)
-        if last_lum is not None and last_lum < 18.0:
+        if last_black_fade:
             return (False, True)
         return (not self.stop_requested, saw_dark)
 
@@ -9089,6 +9158,19 @@ class MapleCastLiveBoardApp:
             bgr = vision_cv._mask_excluded_rects(vision_cv.to_bgr(full_img), excl)
             info = vision_cv.detect_login_screen_cv(bgr)
             if info is None:
+                try:
+                    box = self._get_game_scan_box()
+                    if box and box.get("width", 0) >= 360 and box.get("height", 0) >= 220:
+                        reg = (
+                            int(box["left"]) - int(ox),
+                            int(box["top"]) - int(oy),
+                            int(box["left"]) + int(box["width"]) - int(ox),
+                            int(box["top"]) + int(box["height"]) - int(oy),
+                        )
+                        info = vision_cv.detect_login_screen_cv(bgr, region=reg)
+                except Exception:
+                    pass
+            if info is None:
                 return None
             out = dict(info)
             if out.get("login_btn"):
@@ -9317,11 +9399,18 @@ class MapleCastLiveBoardApp:
         return True
 
     def revive_if_dead(self, force_pos=None, force_revive=False):
-        """Detecta si el personaje murió, pulsa Enter (y clic OK como respaldo) y espera el revive."""
+        """Detecta si el personaje murió (con confirmación en 2 frames para CV), hace clic en OK primero y espera revive."""
         detected_pos = self.check_death_dialog_on_screen()
         from_ai = False
         if detected_pos is not None:
-            ok_pos = detected_pos
+            # Confirmar persistencia estática en un segundo frame para evitar falsos positivos por skills animadas
+            time.sleep(0.18)
+            confirm_pos = self.check_death_dialog_on_screen()
+            if confirm_pos is None:
+                return False
+            if abs(int(confirm_pos[0]) - int(detected_pos[0])) > 14 or abs(int(confirm_pos[1]) - int(detected_pos[1])) > 14:
+                return False
+            ok_pos = confirm_pos
         elif force_pos is not None or force_revive:
             ok_pos = force_pos
             from_ai = True
@@ -9331,26 +9420,25 @@ class MapleCastLiveBoardApp:
         if from_ai:
             self.log_event("💀 Personaje muerto detectado (IA) -> reviviendo...")
         else:
-            self.log_event("💀 Personaje muerto detectado -> pulsando Enter para revivir...")
-        self.set_status("💀 Muerto -> reviviendo (Enter) para recastear el mismo mapa...", "#FF8A80")
+            self.log_event("💀 Personaje muerto detectado -> pulsando OK para revivir...")
+        self.set_status("💀 Muerto -> reviviendo (OK) para recastear el mismo mapa...", "#FF8A80")
         if getattr(self, "_metrics", None) is not None:
             self._metrics.record_incident("death")
             self._metrics.record_event(
                 "death", "Muerte detectada",
                 "El personaje murió en el mapa",
-                "Revivido con Enter/OK y recast programado",
+                "Revivido con OK y recast programado",
                 map_key=str(getattr(self, "current_map_key", "") or ""),
                 map_label=str(getattr(self, "current_map_label", "") or ""),
                 channel=getattr(self, "current_channel", None),
                 resolved=True,
             )
 
-        if from_ai and ok_pos is not None:
-            pyautogui.click(ok_pos[0], ok_pos[1])
-            time.sleep(0.10)
-            pydirectinput.press("enter")
+        # Hacer clic en OK primero (nunca pulsar Enter a ciegas, pues Enter abre el chat si fue falso positivo)
+        if ok_pos is not None:
+            pyautogui.click(int(ok_pos[0]), int(ok_pos[1]))
             time.sleep(0.35)
-        else:
+        elif from_ai:
             pydirectinput.press("enter")
             time.sleep(0.35)
 
@@ -9359,12 +9447,12 @@ class MapleCastLiveBoardApp:
                 break
             re_pos = self.check_death_dialog_on_screen()
             if re_pos is not None:
-                pyautogui.click(re_pos[0], re_pos[1])
+                pyautogui.click(int(re_pos[0]), int(re_pos[1]))
                 time.sleep(0.10)
                 pydirectinput.press("enter")
                 time.sleep(0.35)
             elif from_ai and retry_idx == 0 and force_pos is not None:
-                pyautogui.click(force_pos[0], force_pos[1])
+                pyautogui.click(int(force_pos[0]), int(force_pos[1]))
                 time.sleep(0.10)
                 pydirectinput.press("enter")
                 time.sleep(0.35)
@@ -9815,6 +9903,8 @@ class MapleCastLiveBoardApp:
                 if located is not None:
                     search_x, search_y = located[0]
                 else:
+                    pydirectinput.press("esc")
+                    time.sleep(0.12)
                     self.dismiss_escape_menu_if_open(context="open_world_map")
                     pyautogui.click(focus_x, focus_y)
                     time.sleep(0.15)

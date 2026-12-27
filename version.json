@@ -1,7 +1,7 @@
 {
-  "version": "1.2.5",
+  "version": "1.2.6",
   "released_at": "2026-12-27",
-  "notes": "Soni3Laws v1.2.5: regla de 2 minutos mínimos restantes para reintentar mapas fallidos al final de la rotación (si queda menos de 2 min solo se conserva el aviso en Discord para no atrasar la siguiente ronda), y limpieza de _last_channel_error/_last_teleport_error en cada intento para mostrar siempre el canal y motivo real del fallo.",
+  "notes": "Soni3Laws v1.2.6: corrige transición en mapas oscuros (Night Road 3), blinda detección de muerte con confirmación en 2 frames y clic directo en OK (Drowsy Autumn 4), corrige detección de login en eventos claros (Sunny Sunday) y reactiva auto-calibración automática al abrir la app con OpenCV (sin requerir IA).",
   "files": [
     "app_live_board.py",
     "support_tools.py",
@@ -26,6 +26,6 @@
     "assets/town_buff_f6.png"
   ],
   "exe_file": "Soni3Laws.exe",
-  "exe_url": "https://github.com/Cares310/maplecast-updates/releases/download/v1.2.5/Soni3Laws.exe",
-  "exe_sha256": "87fb74ea31f27354a9f030d78401b983aafbce8cf9dda6921b72730f3e8405e0"
+  "exe_url": "https://github.com/Cares310/maplecast-updates/releases/download/v1.2.6/Soni3Laws.exe",
+  "exe_sha256": "52e7c5880500a8eb7c03f29c5996eaf6129630e54b0e791a5c17b8ba57aedd7a"
 }

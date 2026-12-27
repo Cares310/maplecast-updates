@@ -591,6 +591,10 @@ def detect_death_dialog_cv(img, region=None):
             x0, y0, bw, bh, area = stats[i]
             if not (24 <= bw <= 115 and 7 <= bh <= 42 and area >= 140):
                 continue
+            aspect = float(bw) / float(max(1, bh))
+            solidity = float(area) / float(max(1, bw * bh))
+            if not (1.45 <= aspect <= 4.6) or solidity < 0.52:
+                continue
             s = max(0.45, min(1.50, bw / 66.0))
             x1 = x0 + bw - 1
             cx, cy = int(x0 + bw // 2), int(y0 + bh // 2)
@@ -605,7 +609,7 @@ def detect_death_dialog_cv(img, region=None):
             if l_band.mean() < 0.45 or r_band.mean() < 0.45:
                 continue
 
-            # Guardia 2: cuerpo grande azul/cian arriba (escalado con s)
+            # Guardia 2: cuerpo grande azul/cian arriba (escalado con s) y libre de explosiones de skills cálidas
             dy_top_far = int(round(104 * s))
             dy_top_near = int(round(76 * s))
             half_w = int(round(92 * s))
@@ -614,6 +618,12 @@ def detect_death_dialog_cv(img, region=None):
             if (ty1 - ty0) < 6 or (tx1 - tx0) < 24:
                 continue
             if cyan[ty0:ty1, tx0:tx1].mean() < 0.32:
+                continue
+            warm_noise = (
+                (r[ty0:ty1, tx0:tx1] > 155)
+                & ((r[ty0:ty1, tx0:tx1].astype(np.int16) - b[ty0:ty1, tx0:tx1].astype(np.int16)) > 35)
+            ).mean()
+            if float(warm_noise) >= 0.08:
                 continue
 
             # Guardia 3: banda interior azul oscura (penalty box, escalado con s)
@@ -860,9 +870,9 @@ def detect_blocking_system_popup_cv(img):
 
 def detect_login_screen_cv(img, region=None):
     """
-    Detecta la pantalla de selección de mundo/personaje tras desconexión en MapleStory,
-    localizando el botón cian [Log In] debajo del personaje (lado izquierdo) y si hay
-    un modal central ('Connection with the game server has been lost.').
+    Detecta la pantalla de selección de mundo/personaje tras desconexión en MapleStory
+    (incluyendo fondos claros de evento como Sunny Sunday), localizando el botón cian
+    [Log In] debajo del personaje (lado izquierdo) y si hay modal central.
     """
     if not CV_AVAILABLE:
         return None
@@ -871,99 +881,111 @@ def detect_login_screen_cv(img, region=None):
         if bgr is None:
             return None
         h, w = bgr.shape[:2]
+
+        def _scan_region(rx0, ry0, rx1, ry1):
+            rx0, ry0 = max(0, int(rx0)), max(0, int(ry0))
+            rx1, ry1 = min(w, int(rx1)), min(h, int(ry1))
+            rw, rh = rx1 - rx0, ry1 - ry0
+            if rw < 360 or rh < 220:
+                return None
+
+            roi = bgr[ry0:ry1, rx0:rx1]
+
+            # Guardia A: panel de mundos a la derecha (encabezados naranja/dorado: Heroic / Interactive)
+            wx0 = int(rw * 0.76)
+            wy0, wy1 = int(rh * 0.04), int(rh * 0.60)
+            wroi = roi[wy0:wy1, wx0:rw]
+            if wroi.size == 0:
+                return None
+            wb, wg, wr = cv2.split(wroi)
+            orange_ratio = float(((wr > 155) & (wg > 95) & (wg < 215) & (wb < 95)).mean())
+            if orange_ratio < 0.0018:
+                return None
+
+            # Franja izquierda inferior para botón cian [Log In]
+            lx1 = int(rw * 0.22)
+            ly0, ly1 = int(rh * 0.58), int(rh * 0.88)
+            lroi = roi[ly0:ly1, 0:lx1]
+            if lroi.size == 0:
+                return None
+            b, g, r = cv2.split(lroi)
+            bi, gi, ri = b.astype(np.int16), g.astype(np.int16), r.astype(np.int16)
+            cyan = ((b > 120) & (g > 105) & (r < 110) & ((bi - ri) > 42) & ((gi - ri) > 30)).astype(np.uint8) * 255
+            closed = cv2.morphologyEx(cyan, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_RECT, (11, 5)))
+            num, _lbl, stats, _cen = cv2.connectedComponentsWithStats(closed, connectivity=8)
+
+            found_btn = None
+            best_area = 0
+            for i in range(1, num):
+                x0, y0, bw, bh, area = stats[i]
+                if bw < 28 or bh < 10 or area < 180:
+                    continue
+                aspect = bw / max(1.0, float(bh))
+                fill = area / max(1.0, float(bw * bh))
+                if not (2.2 <= aspect <= 5.5 and fill >= 0.70):
+                    continue
+                if not (0.06 <= (bw / float(rw)) <= 0.19 and 0.025 <= (bh / float(rh)) <= 0.09):
+                    continue
+
+                # Guardia B: tarjeta de personaje gris/blanca encima del botón [Log In] (soporta tema claro Sunny Sunday)
+                cy_top = max(0, ly0 + y0 - int(round(bh * 2.2)))
+                cy_bot = max(cy_top + 1, ly0 + y0 - max(3, int(round(bh * 0.2))))
+                cx0, cx1 = max(0, x0), min(rw, x0 + bw)
+                card = roi[cy_top:cy_bot, cx0:cx1]
+                if card.size == 0:
+                    continue
+                cb, cg, cr = cv2.split(card)
+                neutral_r = float((
+                    (np.abs(cr.astype(np.int16) - cb.astype(np.int16)) <= 35)
+                    & (cb >= 70) & (cb <= 252)
+                    & (cg >= 70) & (cg <= 252)
+                    & (cr >= 70) & (cr <= 252)
+                ).mean())
+                if neutral_r < 0.30:
+                    continue
+
+                if area > best_area:
+                    best_area = int(area)
+                    found_btn = (rx0 + int(x0 + bw // 2), ry0 + ly0 + int(y0 + bh // 2))
+
+            if found_btn is None:
+                return None
+
+            # Comprobar si existe el modal central ("Connection with the game server has been lost.")
+            mx0, mx1 = int(rw * 0.28), int(rw * 0.72)
+            my0, my1 = int(rh * 0.36), int(rh * 0.64)
+            mroi = roi[my0:my1, mx0:mx1]
+            mb, mg, mr = cv2.split(mroi)
+            bright_ratio = float(((mb > 170) & (mg > 170) & (mr > 170)).mean())
+            has_modal = bright_ratio >= 0.25
+            modal_center = (rx0 + int((mx0 + mx1) // 2), ry0 + int((my0 + my1) // 2))
+
+            return {
+                "login_btn": found_btn,
+                "has_modal": bool(has_modal),
+                "modal_center": modal_center,
+            }
+
         if region is not None:
             rx0, ry0, rx1, ry1 = [int(v) for v in region]
-            rx0, ry0 = max(0, rx0), max(0, ry0)
-            rx1, ry1 = min(w, rx1), min(h, ry1)
-        else:
-            tb = detect_maple_titlebar_cv(bgr)
-            if tb is not None:
-                tx, ty, tw = [int(v) for v in tb]
-                rx0, ry0 = max(0, tx), max(0, ty)
-                rx1, ry1 = min(w, tx + tw), min(h, ty + int(round(tw * 0.68)))
-            else:
-                rx0, ry0, rx1, ry1 = 0, 0, w, h
+            return _scan_region(rx0, ry0, rx1, ry1)
 
-        rw, rh = rx1 - rx0, ry1 - ry0
-        if rw < 360 or rh < 220:
-            return None
+        candidates = []
+        tb = detect_maple_titlebar_cv(bgr)
+        if tb is not None:
+            tx, ty, tw = [int(v) for v in tb]
+            candidates.append((tx, ty, tx + tw, ty + int(round(tw * 0.68))))
+        candidates.append((0, 0, w, h))
+        if w >= 1100:
+            # Respaldo para escritorio dividido con CRD a la izquierda (con o sin Task Manager abajo)
+            candidates.append((0, 0, int(w * 0.56), h))
+            candidates.append((0, 0, int(w * 0.56), int(h * 0.72)))
 
-        roi = bgr[ry0:ry1, rx0:rx1]
-
-        # Guardia A: panel de mundos a la derecha (encabezados naranja/dorado: Heroic / Interactive)
-        wx0 = int(rw * 0.80)
-        wy0, wy1 = int(rh * 0.04), int(rh * 0.60)
-        wroi = roi[wy0:wy1, wx0:rw]
-        if wroi.size == 0:
-            return None
-        wb, wg, wr = cv2.split(wroi)
-        orange_ratio = float(((wr > 165) & (wg > 100) & (wg < 200) & (wb < 75)).mean())
-        if orange_ratio < 0.004:
-            return None
-
-        # Franja izquierda inferior para botón cian [Log In]
-        lx1 = int(rw * 0.22)
-        ly0, ly1 = int(rh * 0.58), int(rh * 0.88)
-        lroi = roi[ly0:ly1, 0:lx1]
-        if lroi.size == 0:
-            return None
-        b, g, r = cv2.split(lroi)
-        bi, gi, ri = b.astype(np.int16), g.astype(np.int16), r.astype(np.int16)
-        cyan = ((b > 125) & (g > 110) & (r < 90) & ((bi - ri) > 55) & ((gi - ri) > 40)).astype(np.uint8) * 255
-        closed = cv2.morphologyEx(cyan, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_RECT, (11, 5)))
-        num, _lbl, stats, _cen = cv2.connectedComponentsWithStats(closed, connectivity=8)
-
-        found_btn = None
-        best_area = 0
-        for i in range(1, num):
-            x0, y0, bw, bh, area = stats[i]
-            if bw < 28 or bh < 10 or area < 180:
-                continue
-            aspect = bw / max(1.0, float(bh))
-            fill = area / max(1.0, float(bw * bh))
-            if not (2.2 <= aspect <= 5.5 and fill >= 0.70):
-                continue
-            if not (0.06 <= (bw / float(rw)) <= 0.19 and 0.025 <= (bh / float(rh)) <= 0.09):
-                continue
-
-            # Guardia B: tarjeta de personaje gris/neutra encima del botón [Log In]
-            cy_top = max(0, ly0 + y0 - int(round(bh * 2.2)))
-            cy_bot = max(cy_top + 1, ly0 + y0 - max(3, int(round(bh * 0.2))))
-            cx0, cx1 = max(0, x0), min(rw, x0 + bw)
-            card = roi[cy_top:cy_bot, cx0:cx1]
-            if card.size == 0:
-                continue
-            cb, cg, cr = cv2.split(card)
-            neutral_r = float((
-                (np.abs(cr.astype(np.int16) - cb.astype(np.int16)) <= 35)
-                & (cb >= 70) & (cb <= 225)
-                & (cg >= 70) & (cg <= 225)
-                & (cr >= 70) & (cr <= 225)
-            ).mean())
-            if neutral_r < 0.30:
-                continue
-
-            if area > best_area:
-                best_area = int(area)
-                found_btn = (rx0 + int(x0 + bw // 2), ry0 + ly0 + int(y0 + bh // 2))
-
-        if found_btn is None:
-            return None
-
-        # Comprobar si existe el modal central ("Connection with the game server has been lost.")
-        mx0, mx1 = int(rw * 0.28), int(rw * 0.72)
-        my0, my1 = int(rh * 0.36), int(rh * 0.64)
-        mroi = roi[my0:my1, mx0:mx1]
-        mb, mg, mr = cv2.split(mroi)
-        bright_ratio = float(((mb > 170) & (mg > 170) & (mr > 170)).mean())
-        has_modal = bright_ratio >= 0.25
-        modal_center = (rx0 + int((mx0 + mx1) // 2), ry0 + int((my0 + my1) // 2))
-
-        return {
-            "login_btn": found_btn,
-            "has_modal": bool(has_modal),
-            "modal_center": modal_center,
-        }
+        for cand in candidates:
+            res = _scan_region(*cand)
+            if res is not None:
+                return res
+        return None
     except Exception:
         return None
 
