@@ -1,7 +1,7 @@
 {
-  "version": "1.2.3",
+  "version": "1.2.4",
   "released_at": "2026-12-26",
-  "notes": "Soni3Laws v1.2.3: corrección del falso \"Error de Canal []\" cuando un canal ya casteado sale de la web mientras se castea otro canal del mismo mapa, y actualización de inaribot_sync.user.js a v5.8 (sincroniza source/log con @version y prueba auto-actualización de Tampermonkey).",
+  "notes": "Soni3Laws v1.2.4: compatibilidad total con Windows 10 y Escritorio Remoto (elimina WDA_EXCLUDEFROMCAPTURE que podía ocultar la ventana principal tras activar la licencia, mantiene enmascarado OpenCV por software, ajusta minsize 540x600 para pantallas 1366x768/125% DPI, blinda DwmSetWindowAttribute y añade startup_crash.log + aviso nativo en modo windowed).",
   "files": [
     "app_live_board.py",
     "support_tools.py",
@@ -26,6 +26,6 @@
     "assets/town_buff_f6.png"
   ],
   "exe_file": "Soni3Laws.exe",
-  "exe_url": "https://github.com/Cares310/maplecast-updates/releases/download/v1.2.3/Soni3Laws.exe",
-  "exe_sha256": "eb69ba56a9965c74a18a5aebdca9a95bd5794a7e9d85f2e4886414f8776b20b9"
+  "exe_url": "https://github.com/Cares310/maplecast-updates/releases/download/v1.2.4/Soni3Laws.exe",
+  "exe_sha256": "1ff464866d64700829c4a93c5be13dc1d4939200b4c26b094ff1fa35865bc4cb"
 }

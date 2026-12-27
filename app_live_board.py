@@ -198,7 +198,7 @@ LIVE_REFRESH_INTERVAL_SEC = 15.0
 BRIDGE_STALE_SEC = 120.0
 BRIDGE_CMD_TTL_SEC = 180.0
 APP_NAME = "Soni3Laws"
-APP_VERSION = "1.2.3"
+APP_VERSION = "1.2.4"
 REQUIRED_USERSCRIPT_MIN_VER = (5, 6)
 PRIORITY_WATCH_ROUNDS = 2
 MAX_CONSECUTIVE_ABORTED_ROUNDS = 3
@@ -1726,14 +1726,14 @@ class MapleCastLiveBoardApp:
         try:
             sw = int(self.root.winfo_screenwidth())
             sh = int(self.root.winfo_screenheight())
-            ww = min(680, max(600, sw - 20))
-            hh = min(850, max(700, sh - 50))
+            ww = min(680, max(540, sw - 20))
+            hh = min(850, max(600, sh - 60))
             wx = max(0, sw - ww - 8)
             wy = max(0, min(16, sh - hh - 40))
             self.root.geometry(f"{ww}x{hh}+{wx}+{wy}")
         except Exception:
             self.root.geometry("680x850")
-        self.root.minsize(600, 700)
+        self.root.minsize(540, 600)
         self.root.attributes("-topmost", True)
         self.root.configure(bg="#090C10")
         self._app_icon_photo = None
@@ -2072,7 +2072,6 @@ class MapleCastLiveBoardApp:
         self.root.configure(bg=UI_THEMES[self._get_theme_name()]["BG"])
         self.setup_ui()
         self.root.after(20, self._apply_dark_titlebar)
-        self.root.after(40, lambda: self._exclude_window_from_capture(self.root))
         self.refresh_calibration_badge()
         self.start_live_bridge_server()
         self.start_ui_queue_pump()
@@ -2552,9 +2551,15 @@ class MapleCastLiveBoardApp:
             T = UI_THEMES[self._get_theme_name()]
             hwnd = ctypes.windll.user32.GetParent(self.root.winfo_id()) or self.root.winfo_id()
             dark = ctypes.c_int(int(T["DWM_DARK"]))
-            ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(dark), ctypes.sizeof(dark))
+            try:
+                ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(dark), ctypes.sizeof(dark))
+            except Exception:
+                pass
             caption = ctypes.c_int(int(T["DWM_CAPTION"]))
-            ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, 35, ctypes.byref(caption), ctypes.sizeof(caption))
+            try:
+                ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, 35, ctypes.byref(caption), ctypes.sizeof(caption))
+            except Exception:
+                pass
         except Exception:
             pass
 
@@ -7948,21 +7953,11 @@ class MapleCastLiveBoardApp:
         return None
 
     def _exclude_window_from_capture(self, win):
-        """Usa Win32 WDA_EXCLUDEFROMCAPTURE (0x11) para que la ventana sea visible al usuario
-        pero 100% invisible a mss/OpenCV (elimina el efecto espejo en Radar CV)."""
-        try:
-            if not hasattr(ctypes, "windll") or win is None:
-                return False
-            hwnd = ctypes.windll.user32.GetParent(win.winfo_id()) or win.winfo_id()
-            if not hwnd:
-                return False
-            WDA_EXCLUDEFROMCAPTURE = 0x00000011
-            ok = bool(ctypes.windll.user32.SetWindowDisplayAffinity(int(hwnd), WDA_EXCLUDEFROMCAPTURE))
-            if ok:
-                self._capture_excluded_hwnds.add(int(hwnd))
-            return ok
-        except Exception:
-            return False
+        """Desactivado por compatibilidad con Windows 10 / Escritorio Remoto:
+        WDA_EXCLUDEFROMCAPTURE (0x11) oculta la ventana por completo en Win10 antiguo y
+        drivers virtuales/RDP. OpenCV ya enmascara los rectángulos por software con
+        _get_own_window_rects() + vision_cv._mask_excluded_rects()."""
+        return False
 
     def _get_own_window_rects(self, origin_x=0, origin_y=0):
         """Devuelve los rectángulos físicos (x0, y0, x1, y1) de MapleCast para enmascararlos siempre en capturas CV."""
@@ -8188,12 +8183,17 @@ class MapleCastLiveBoardApp:
             if hasattr(ctypes, "windll"):
                 hwnd = ctypes.windll.user32.GetParent(win.winfo_id()) or win.winfo_id()
                 dark = ctypes.c_int(1)
-                ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(dark), ctypes.sizeof(dark))
+                try:
+                    ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(dark), ctypes.sizeof(dark))
+                except Exception:
+                    pass
                 caption = ctypes.c_int(0x00100D0B)
-                ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, 35, ctypes.byref(caption), ctypes.sizeof(caption))
+                try:
+                    ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, 35, ctypes.byref(caption), ctypes.sizeof(caption))
+                except Exception:
+                    pass
         except Exception:
             pass
-        win.after(20, lambda: self._exclude_window_from_capture(win))
 
         top_bar = tk.Frame(win, bg=CARD, highlightbackground=BORDER, highlightthickness=1, padx=12, pady=8)
         top_bar.pack(fill="x", padx=12, pady=(10, 8))
@@ -13231,22 +13231,63 @@ class MapleCastLiveBoardApp:
             self._safe_ui(lambda: self._set_run_button_state(False))
 
 
+def _report_startup_crash(exc_text):
+    """Guarda el traceback en startup_crash.log y muestra aviso nativo en modo --windowed."""
+    import tempfile
+    candidates = [
+        os.path.join(DATA_DIR, "startup_crash.log"),
+        os.path.join(tempfile.gettempdir(), "soni3laws_startup_crash.log"),
+    ]
+    saved_path = ""
+    for p in candidates:
+        try:
+            os.makedirs(os.path.dirname(p) or ".", exist_ok=True)
+            with open(p, "w", encoding="utf-8") as f:
+                f.write(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] Soni3Laws v{APP_VERSION}\n{exc_text}\n")
+            saved_path = p
+            break
+        except Exception:
+            pass
+    try:
+        if hasattr(ctypes, "windll"):
+            detail = exc_text.strip().splitlines()[-1][:220] if exc_text.strip() else "Error desconocido"
+            msg = f"No se pudo iniciar Soni3Laws.\n\n{detail}"
+            if saved_path:
+                msg += f"\n\nRegistro guardado en:\n{saved_path}"
+            ctypes.windll.user32.MessageBoxW(0, msg, "Error al iniciar Soni3Laws", 0x10)
+    except Exception:
+        pass
+
+
 if __name__ == "__main__":
-    _enable_windows_dpi_awareness()
-    root = tk.Tk()
-    if license_manager is not None and license_manager.is_license_required():
-        _lic = license_manager.check_local_license(DATA_DIR)
-        if not _lic.get("valid"):
-            root.withdraw()
-            _act = license_manager.show_license_activation_dialog(
-                root, DATA_DIR, app_version=APP_VERSION, allow_cancel=False, logo_png=APP_LOGO_PNG
-            )
-            if not (_act and _act.get("valid")):
-                try:
-                    root.destroy()
-                except Exception:
-                    pass
-                sys.exit(0)
+    import traceback
+    try:
+        _enable_windows_dpi_awareness()
+        root = tk.Tk()
+        if license_manager is not None and license_manager.is_license_required():
+            _lic = license_manager.check_local_license(DATA_DIR)
+            if not _lic.get("valid"):
+                root.withdraw()
+                _act = license_manager.show_license_activation_dialog(
+                    root, DATA_DIR, app_version=APP_VERSION, allow_cancel=False, logo_png=APP_LOGO_PNG
+                )
+                if not (_act and _act.get("valid")):
+                    try:
+                        root.destroy()
+                    except Exception:
+                        pass
+                    sys.exit(0)
+                root.deiconify()
+        app = MapleCastLiveBoardApp(root)
+        try:
+            root.update_idletasks()
             root.deiconify()
-    app = MapleCastLiveBoardApp(root)
-    root.mainloop()
+            root.lift()
+        except Exception:
+            pass
+        root.mainloop()
+    except SystemExit:
+        raise
+    except Exception:
+        _report_startup_crash(traceback.format_exc())
+        sys.exit(1)
