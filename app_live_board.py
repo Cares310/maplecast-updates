@@ -198,7 +198,7 @@ LIVE_REFRESH_INTERVAL_SEC = 15.0
 BRIDGE_STALE_SEC = 120.0
 BRIDGE_CMD_TTL_SEC = 180.0
 APP_NAME = "Soni3Laws"
-APP_VERSION = "1.2.6"
+APP_VERSION = "1.2.7"
 REQUIRED_USERSCRIPT_MIN_VER = (5, 6)
 PRIORITY_WATCH_ROUNDS = 2
 MAX_CONSECUTIVE_ABORTED_ROUNDS = 3
@@ -8070,13 +8070,18 @@ class MapleCastLiveBoardApp:
                 return None
             gx, gy, gw, gh = vp["rect"]
             fx, fy = vp["focus"]
+            tb_f = vp.get("titlebar_focus")
+            hud_f = vp.get("hud_focus")
+            hp_b = vp.get("hp_bar")
             abs_vp = {
                 "left": int(ox + gx),
                 "top": int(oy + gy),
                 "width": int(gw),
                 "height": int(gh),
                 "focus": (int(ox + fx), int(oy + fy)),
-                "hp_bar": (int(ox + vp["hp_bar"][0]), int(oy + vp["hp_bar"][1]), int(vp["hp_bar"][2]), int(vp["hp_bar"][3])),
+                "titlebar_focus": (int(ox + tb_f[0]), int(oy + tb_f[1])) if tb_f else None,
+                "hud_focus": (int(ox + hud_f[0]), int(oy + hud_f[1])) if hud_f else None,
+                "hp_bar": (int(ox + hp_b[0]), int(oy + hp_b[1]), int(hp_b[2]), int(hp_b[3])) if hp_b else None,
             }
             self._cv_game_viewport = abs_vp
             if save_focus_if_missing:
@@ -8116,9 +8121,15 @@ class MapleCastLiveBoardApp:
         if game and game.get("focus"):
             fx, fy = int(ox + game["focus"][0]), int(oy + game["focus"][1])
             gx, gy, gw, gh = game["rect"]
+            tb_f = game.get("titlebar_focus")
+            hud_f = game.get("hud_focus")
+            hp_b = game.get("hp_bar")
             self._cv_game_viewport = {
                 "left": int(ox + gx), "top": int(oy + gy), "width": int(gw), "height": int(gh),
                 "focus": (fx, fy),
+                "titlebar_focus": (int(ox + tb_f[0]), int(oy + tb_f[1])) if tb_f else None,
+                "hud_focus": (int(ox + hud_f[0]), int(oy + hud_f[1])) if hud_f else None,
+                "hp_bar": (int(ox + hp_b[0]), int(oy + hp_b[1]), int(hp_b[2]), int(hp_b[3])) if hp_b else None,
             }
             updates["game_focus_coords"] = [fx, fy]
             applied.append(f"Focus=({fx},{fy})")
@@ -8394,6 +8405,95 @@ class MapleCastLiveBoardApp:
                 int(win_box["top"] + win_box["height"] * 0.48),
             )
         return (360, 380)
+
+    def _get_npc_safe_click_focus_coords(self, allow_live_detect=True):
+        """Punto seguro para clicar y enfocar MapleStory sin tocar NPCs ni Quick Move (barra de título > HP bar HUD > fallback)."""
+        vp = getattr(self, "_cv_game_viewport", None)
+        if isinstance(vp, dict):
+            if vp.get("titlebar_focus"):
+                return (int(vp["titlebar_focus"][0]), int(vp["titlebar_focus"][1]))
+            if vp.get("hud_focus"):
+                return (int(vp["hud_focus"][0]), int(vp["hud_focus"][1]))
+        if allow_live_detect:
+            vp = self.detect_game_viewport_live()
+            if isinstance(vp, dict):
+                if vp.get("titlebar_focus"):
+                    return (int(vp["titlebar_focus"][0]), int(vp["titlebar_focus"][1]))
+                if vp.get("hud_focus"):
+                    return (int(vp["hud_focus"][0]), int(vp["hud_focus"][1]))
+        if getattr(self, "_cv_game_viewport", None) is None:
+            win_box = self._get_auto_game_window_box()
+            if win_box is not None and win_box.get("width", 0) >= 400:
+                return (
+                    int(win_box["left"] + win_box["width"] * 0.35),
+                    max(4, int(win_box["top"] + 12)),
+                )
+        return self._get_safe_game_focus_coords()
+
+    def _click_game_focus_safe(self, relock=False, allow_live_detect=True):
+        """Hace clic en un punto libre de NPCs para enfocar MapleStory/CRD y devuelve las coordenadas usadas."""
+        fx, fy = self._get_npc_safe_click_focus_coords(allow_live_detect=allow_live_detect)
+        if relock:
+            self._click_and_relock(fx, fy)
+        else:
+            pyautogui.click(fx, fy)
+        return (fx, fy)
+
+    def _detect_npc_dialog_in_game(self):
+        if not CV_VISION or vision_cv is None or not hasattr(vision_cv, "detect_npc_dialog_cv"):
+            return None
+        try:
+            box = self._get_game_scan_box()
+            if not box or box.get("width", 0) < 300 or box.get("height", 0) < 200:
+                return None
+            with mss.MSS() as sct:
+                shot = sct.grab(box)
+                game_img = Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")
+            info = vision_cv.detect_npc_dialog_cv(game_img)
+            if info is None:
+                return None
+            return (info, box)
+        except Exception:
+            return None
+
+    def dismiss_npc_dialog_if_open(self, context=""):
+        """Detecta y cierra diálogos NPC abiertos (Esc -> Enter -> clic en botón OK)."""
+        found = self._detect_npc_dialog_in_game()
+        if found is None:
+            return False
+        info, box = found
+        ctx_txt = f" ({context})" if context else ""
+        self.log_event(f"🛡️ Diálogo NPC abierto detectado{ctx_txt} -> cerrando...")
+
+        # 1. Intentar cerrar con Esc (protegiendo por si Esc abre el Menú del juego)
+        pydirectinput.press("esc")
+        time.sleep(0.22)
+        if not self.stop_requested:
+            self.dismiss_escape_menu_if_open(context=f"{context}_npc_esc")
+        if self.stop_requested:
+            return True
+
+        # 2. Re-verificar (algunos avisos NPC solo tienen botón OK y requieren Enter)
+        found2 = self._detect_npc_dialog_in_game()
+        if found2 is None:
+            return True
+        pydirectinput.press("enter")
+        time.sleep(0.22)
+        if self.stop_requested:
+            return True
+
+        # 3. Último recurso: clicar directamente el botón cian OK / NEXT
+        found3 = self._detect_npc_dialog_in_game()
+        if found3 is not None:
+            info3, box3 = found3
+            btn = info3.get("ok_btn") or info.get("ok_btn")
+            b_box = box3 if info3.get("ok_btn") else box
+            if btn is not None:
+                bx = int(b_box["left"] + btn[0])
+                by = int(b_box["top"] + btn[1])
+                self._click_and_relock(bx, by)
+                time.sleep(0.20)
+        return True
 
     def auto_locate_world_map_search(self, save_if_drifted=True, img_override=None):
         """Auto-detecta SEARCH, 1er resultado y foco seguro dentro de la ventana del juego."""
@@ -9743,8 +9843,9 @@ class MapleCastLiveBoardApp:
             if not self.stop_requested and CV_VISION and vision_cv is not None:
                 self.diagnose_and_recover_screen(context=context, target_label=self.current_map_label or "")
             if not self.stop_requested:
-                fx, fy = self._get_safe_game_focus_coords()
-                pyautogui.click(fx, fy)
+                self.dismiss_npc_dialog_if_open(context=context)
+            if not self.stop_requested:
+                self._click_game_focus_safe(relock=False)
                 time.sleep(0.10)
         except Exception:
             pass
@@ -9893,7 +9994,7 @@ class MapleCastLiveBoardApp:
 
         # Enfocar MapleStory (dispara window.focus en Chrome Remote Desktop -> sincroniza portapapeles)
         wmap_k = self._get_keybind("_world_map_key_cache", "w")
-        pyautogui.click(focus_x, focus_y)
+        self._click_game_focus_safe(relock=False)
         if not self._is_world_map_search_open():
             time.sleep(0.18)
             pydirectinput.press(wmap_k)
@@ -9904,10 +10005,17 @@ class MapleCastLiveBoardApp:
                     search_x, search_y = located[0]
                 else:
                     pydirectinput.press("esc")
-                    time.sleep(0.12)
+                    time.sleep(0.18)
                     self.dismiss_escape_menu_if_open(context="open_world_map")
-                    pyautogui.click(focus_x, focus_y)
-                    time.sleep(0.15)
+                    self.dismiss_npc_dialog_if_open(context="open_world_map")
+                    # Re-clicar solo si hay punto seguro verificado (barra de título o HUD HP); nunca el centro del mapa tras ESC
+                    vp_cached = getattr(self, "_cv_game_viewport", None)
+                    safe_pt = None
+                    if isinstance(vp_cached, dict):
+                        safe_pt = vp_cached.get("titlebar_focus") or vp_cached.get("hud_focus")
+                    if safe_pt is not None:
+                        pyautogui.click(int(safe_pt[0]), int(safe_pt[1]))
+                    time.sleep(0.12)
                     pydirectinput.press(wmap_k)
                     time.sleep(0.55)
                     if not self._is_world_map_search_open() and not self.stop_requested:
@@ -11087,8 +11195,7 @@ class MapleCastLiveBoardApp:
             if self._is_world_map_search_open():
                 pydirectinput.press("esc")
                 time.sleep(0.12)
-                fx, fy = self._get_safe_game_focus_coords()
-                self._click_and_relock(fx, fy)
+                self._click_game_focus_safe(relock=True)
                 time.sleep(0.06)
 
             if force_reopen and self.detect_active_channel_in_grid() is not None and not self.stop_requested:
@@ -11103,8 +11210,7 @@ class MapleCastLiveBoardApp:
             if actual_ch is None and not self.stop_requested:
                 if self.revive_if_dead():
                     return (None, False)
-                fx, fy = self._get_safe_game_focus_coords()
-                self._click_and_relock(fx, fy)
+                self._click_game_focus_safe(relock=True)
                 time.sleep(0.08)
                 self.open_channel_dialog()
                 actual_ch = self._poll_channel_dialog_open(timeout=0.60)
@@ -11183,8 +11289,7 @@ class MapleCastLiveBoardApp:
                         if self._is_world_map_search_open():
                             pydirectinput.press("esc")
                             time.sleep(0.12)
-                            fx, fy = self._get_safe_game_focus_coords()
-                            self._click_and_relock(fx, fy)
+                            self._click_game_focus_safe(relock=True)
                             time.sleep(0.06)
 
                         self.open_channel_dialog()
@@ -11194,8 +11299,7 @@ class MapleCastLiveBoardApp:
                         if cur_ch is None and not self.stop_requested:
                             if self.revive_if_dead():
                                 return "DEAD"
-                            fx, fy = self._get_safe_game_focus_coords()
-                            self._click_and_relock(fx, fy)
+                            self._click_game_focus_safe(relock=True)
                             time.sleep(0.08)
                             self.open_channel_dialog()
                             cur_ch = self._poll_channel_dialog_open(timeout=0.60)
@@ -11413,8 +11517,7 @@ class MapleCastLiveBoardApp:
             time.sleep(0.20)
         self.dismiss_escape_menu_if_open(context="return_town")
         before_feat = self._capture_minimap_features()
-        fx, fy = self._get_safe_game_focus_coords()
-        pyautogui.click(fx, fy)
+        self._click_game_focus_safe(relock=False)
         time.sleep(0.15)
         town_k = self._get_keybind("_town_key_cache", "1")
         self.set_status(f"🏠 Yendo a la ciudad (Tecla {town_k.upper()} ➔ Enter)...", "#81C784")
@@ -11687,8 +11790,7 @@ class MapleCastLiveBoardApp:
                 self._familiar_defer_until = time.time() + 300.0
             return False
 
-        fx, fy = self._get_safe_game_focus_coords()
-        pyautogui.click(fx, fy)
+        fx, fy = self._click_game_focus_safe(relock=False)
         time.sleep(0.16)
 
         fam_k = self._get_keybind("_familiar_key_cache", "f7")
@@ -11796,8 +11898,7 @@ class MapleCastLiveBoardApp:
             return False
 
         self.dismiss_escape_menu_if_open(context="town_buff_f6")
-        fx, fy = self._get_safe_game_focus_coords()
-        pyautogui.click(fx, fy)
+        self._click_game_focus_safe(relock=False)
         time.sleep(0.10)
         pydirectinput.press(buff_k)
         time.sleep(0.65)
@@ -11884,8 +11985,7 @@ class MapleCastLiveBoardApp:
                     return False
 
         self.dismiss_escape_menu_if_open(context="passive_skill")
-        fx, fy = self._get_safe_game_focus_coords()
-        pyautogui.click(fx, fy)
+        self._click_game_focus_safe(relock=False)
         time.sleep(0.10)
         k = self._get_keybind("_passive_skill_key_cache", "5")
         pydirectinput.keyDown(k)

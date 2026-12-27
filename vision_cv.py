@@ -115,8 +115,13 @@ def detect_game_viewport_cv(img, exclude_rect=None):
             if best is None or score > best[0]:
                 best = (score, int(x0), int(y0), int(bw), int(bh), mp_bw)
 
+        tb = detect_maple_titlebar_cv(bgr)
+        titlebar_focus = (
+            (int(tb[0] + tb[2] * 0.35), max(4, int(tb[1] - 11)))
+            if tb is not None else None
+        )
+
         if best is None:
-            tb = detect_maple_titlebar_cv(bgr)
             if tb is not None:
                 cx, cy, cw = tb
                 est_h = min(hh - cy, int(round(cw * 0.62)))
@@ -124,6 +129,8 @@ def detect_game_viewport_cv(img, exclude_rect=None):
                 return {
                     "rect": (int(cx), int(cy), int(cw), int(eh)),
                     "focus": (int(cx + cw * 0.45), int(cy + max(120, eh * 0.48))),
+                    "titlebar_focus": titlebar_focus,
+                    "hud_focus": None,
                     "hp_bar": None,
                 }
             return None
@@ -141,9 +148,12 @@ def detect_game_viewport_cv(img, exclude_rect=None):
             int(max(left + 80, min(right - 220, cx - 20))),
             int(max(top + 90, bottom - int((bottom - top) * 0.44))),
         )
+        hud_focus = (int(x0 + max(8, bw // 2)), int(y0 + max(2, bh // 2)))
         return {
             "rect": (int(left), int(top), int(right - left), int(bottom - top)),
             "focus": focus,
+            "titlebar_focus": titlebar_focus,
+            "hud_focus": hud_focus,
             "hp_bar": (int(x0), int(y0), int(bw), int(bh)),
         }
     except Exception:
@@ -1067,6 +1077,145 @@ def detect_escape_menu_cv(img):
             if lg >= 0.55 and bright >= 0.60:
                 return (int(x0), int(y0), int(x1), int(py1))
         return None
+    except Exception:
+        return None
+
+
+def detect_npc_dialog_cv(img, region=None):
+    """
+    Detecta un cuadro clásico de diálogo NPC de MapleStory (banda horizontal marrón/oscura
+    en la parte inferior-media con un botón cian/azul OK o NEXT).
+    Devuelve {"rect": (x0, y0, x1, y1), "ok_btn": (bx, by)} o None.
+    """
+    if not CV_AVAILABLE:
+        return None
+    try:
+        bgr = to_bgr(img)
+        if bgr is None:
+            return None
+        h, w = bgr.shape[:2]
+        if w < 300 or h < 200:
+            return None
+
+        if region is not None:
+            rx0 = max(0, int(region[0]))
+            ry0 = max(0, int(region[1]))
+            rx1 = min(w, int(region[2]))
+            ry1 = min(h, int(region[3]))
+        else:
+            rx0, ry0, rx1, ry1 = 0, 0, w, h
+
+        reg_bgr = bgr[ry0:ry1, rx0:rx1]
+        reg_h, reg_w = reg_bgr.shape[:2]
+        if reg_w < 300 or reg_h < 200:
+            return None
+
+        # Evitar falsos positivos con el diálogo de muerte o el menú Escape
+        if detect_death_dialog_cv(reg_bgr) is not None or detect_escape_menu_cv(reg_bgr) is not None:
+            return None
+
+        ox = rx0 + int(reg_w * 0.10)
+        oy = ry0 + int(reg_h * 0.48)
+        ox1 = rx0 + int(reg_w * 0.92)
+        oy1 = ry0 + int(reg_h * 0.95)
+        roi = bgr[oy:oy1, ox:ox1]
+        rh, rw = roi.shape[:2]
+        if rw < 180 or rh < 80:
+            return None
+
+        b, g, r = cv2.split(roi)
+        bi, ri = b.astype(np.int16), r.astype(np.int16)
+        cyan = ((b > 135) & (g > 115) & (r < 115) & ((bi - ri) > 45)).astype(np.uint8) * 255
+        # Cerrar huecos pequeños causados por el texto blanco 'OK' / 'NEXT' dentro del botón
+        cyan_closed = cv2.morphologyEx(cyan, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_RECT, (5, 3)))
+        num, _lbl, stats, _cen = cv2.connectedComponentsWithStats(cyan_closed, connectivity=8)
+
+        min_bw = max(18, int(rw * 0.032))
+        max_bw = max(min_bw + 20, int(rw * 0.25))
+        min_bh = max(8, int(rh * 0.035))
+        max_bh = max(min_bh + 8, int(rh * 0.22))
+
+        best = None
+        for i in range(1, num):
+            x0, y0, bw, bh, area = stats[i]
+            if not (min_bw <= bw <= max_bw and min_bh <= bh <= max_bh and area >= 120):
+                continue
+            aspect = bw / max(1.0, float(bh))
+            fill = area / max(1.0, float(bw * bh))
+            if not (1.4 <= aspect <= 5.0 and fill >= 0.55):
+                continue
+
+            # Verificar banda de diálogo marrón oscura / neutra encima y a la izquierda del botón
+            strip_y1 = max(2, y0 - 2)
+            strip_y0 = max(0, strip_y1 - max(24, int(round(bh * 3.0))))
+            if (strip_y1 - strip_y0) < 16:
+                continue
+            strip_x0 = max(0, x0 - int(round(rw * 0.65)))
+            strip_x1 = min(rw, x0 + bw + int(round(bw * 0.8)))
+            strip = roi[strip_y0:strip_y1, strip_x0:strip_x1]
+            if strip.size == 0 or strip.shape[1] < int(rw * 0.22):
+                continue
+
+            sb, sg, sr = cv2.split(strip)
+            lum = 0.114 * sb.astype(np.float32) + 0.587 * sg.astype(np.float32) + 0.299 * sr.astype(np.float32)
+            mx = np.maximum(np.maximum(sr, sg), sb).astype(np.int16)
+            mn = np.minimum(np.minimum(sr, sg), sb).astype(np.int16)
+            sat = mx - mn
+            warm_dark = (lum >= 30.0) & (lum <= 135.0) & (sat <= 65)
+
+            # Contar columnas que pertenecen mayormente al cuadro de diálogo
+            col_ratio = warm_dark.mean(axis=0)
+            ok_cols = np.where(col_ratio >= 0.48)[0]
+            if len(ok_cols) < int(rw * 0.22):
+                continue
+
+            # Medir el segmento contiguo más largo de columnas de diálogo (permite pequeños huecos de texto)
+            col_mask = (col_ratio >= 0.48).astype(np.uint8)
+            col_closed = cv2.morphologyEx(col_mask.reshape(1, -1), cv2.MORPH_CLOSE, np.ones((1, 17), np.uint8))[0]
+            run_xs = np.where(col_closed > 0)[0]
+            if len(run_xs) == 0:
+                continue
+            gaps = np.where(np.diff(run_xs) > 1)[0]
+            starts = np.r_[0, gaps + 1]
+            ends = np.r_[gaps, len(run_xs) - 1]
+            best_span = 0
+            best_sx0, best_sx1 = 0, 0
+            for si, ei in zip(starts, ends):
+                sx0, sx1 = int(run_xs[si]), int(run_xs[ei])
+                span = sx1 - sx0 + 1
+                if span > best_span:
+                    best_span = span
+                    best_sx0, best_sx1 = sx0, sx1
+            if best_span < int(rw * 0.22):
+                continue
+
+            # El botón OK debe estar alineado horizontalmente dentro o muy cerca de la caja de diálogo
+            btn_cx_rel = (x0 + bw // 2) - strip_x0
+            if not (best_sx0 - int(bw * 1.2) <= btn_cx_rel <= best_sx1 + int(bw * 2.2)):
+                continue
+
+            box_patch = warm_dark[:, best_sx0:best_sx1 + 1]
+            dialog_ratio = float(box_patch.mean())
+            if dialog_ratio < 0.45:
+                continue
+
+            lum_patch = lum[:, best_sx0:best_sx1 + 1]
+            # Asegurar uniformidad relativa (descarta fondos ruidosos/explosiones) y descartar fade negro puro
+            if float(lum_patch.std()) > 48.0 or float(lum_patch.mean()) < 34.0:
+                continue
+
+            score = dialog_ratio * (best_span / float(rw)) * fill
+            if best is None or score > best[0]:
+                bx0 = ox + strip_x0 + best_sx0
+                by0 = oy + strip_y0
+                bx1 = ox + strip_x0 + best_sx1
+                by1 = oy + y0 + bh
+                btn_pt = (ox + int(x0 + bw // 2), oy + int(y0 + bh // 2))
+                best = (score, (int(bx0), int(by0), int(bx1), int(by1)), btn_pt)
+
+        if best is None:
+            return None
+        return {"rect": best[1], "ok_btn": best[2]}
     except Exception:
         return None
 

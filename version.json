@@ -1,7 +1,7 @@
 {
-  "version": "1.2.6",
+  "version": "1.2.7",
   "released_at": "2026-12-27",
-  "notes": "Soni3Laws v1.2.6: corrige transición en mapas oscuros (Night Road 3), blinda detección de muerte con confirmación en 2 frames y clic directo en OK (Drowsy Autumn 4), corrige detección de login en eventos claros (Sunny Sunday) y reactiva auto-calibración automática al abrir la app con OpenCV (sin requerir IA).",
+  "notes": "Soni3Laws v1.2.7: foco seguro anti-NPC (barra de título y HUD HP/MP), elimina re-clic sobre el mapa tras ESC al abrir World Map y añade detección/cierre automático de diálogos NPC.",
   "files": [
     "app_live_board.py",
     "support_tools.py",
@@ -26,6 +26,6 @@
     "assets/town_buff_f6.png"
   ],
   "exe_file": "Soni3Laws.exe",
-  "exe_url": "https://github.com/Cares310/maplecast-updates/releases/download/v1.2.6/Soni3Laws.exe",
-  "exe_sha256": "52e7c5880500a8eb7c03f29c5996eaf6129630e54b0e791a5c17b8ba57aedd7a"
+  "exe_url": "https://github.com/Cares310/maplecast-updates/releases/download/v1.2.7/Soni3Laws.exe",
+  "exe_sha256": "dd2579bdcf9a6eaad1fb5bc2c63c256f36f894024bf71c79b46f6fa256da132b"
 }
