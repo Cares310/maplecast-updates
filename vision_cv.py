@@ -1459,6 +1459,161 @@ def compute_gameplay_activity_diff_cv(img_a, img_b, region=None):
         return 0.0
 
 
+def detect_burning_stage_banner_cv(img, region=None):
+    """
+    Detecta el banner horizontal oscuro con bordes finos dorados/brillantes y hojas de arce
+    ('Burning Stage 10: 100% Bonus EXP!') que aparece al activar/renovar el mapa con FSR.
+    Devuelve {"rect": (x0, y0, x1, y1), "text_rect": (tx0, ty0, tx1, ty1)} o None.
+    """
+    if not CV_AVAILABLE:
+        return None
+    try:
+        bgr = to_bgr(img)
+        if bgr is None:
+            return None
+        h, w = bgr.shape[:2]
+        if w < 180 or h < 24:
+            return None
+
+        if region is not None and len(region) == 4:
+            rx0 = max(0, int(region[0]))
+            ry0 = max(0, int(region[1]))
+            rx1 = min(w, int(region[2]))
+            ry1 = min(h, int(region[3]))
+            is_crop = (ry1 - ry0) < 120
+        elif h < 120:
+            rx0, ry0, rx1, ry1 = 0, 0, w, h
+            is_crop = True
+        else:
+            rx0 = int(w * 0.12)
+            ry0 = int(h * 0.10)
+            rx1 = int(w * 0.90)
+            ry1 = int(h * 0.42)
+            is_crop = False
+
+        roi = bgr[ry0:ry1, rx0:rx1]
+        rh, rw = roi.shape[:2]
+        if rw < 180 or rh < 24:
+            return None
+
+        b = roi[:, :, 0].astype(np.float32)
+        g = roi[:, :, 1].astype(np.float32)
+        r = roi[:, :, 2].astype(np.float32)
+        lum = 0.114 * b + 0.587 * g + 0.299 * r
+
+        # Bordes horizontales finos: píxel brillante flanqueado arriba/abajo por sombra oscura
+        # (inmune al tinte verde/azul tras compresión JPEG de Chrome Remote Desktop).
+        min_bw = max(120, int(rw * (0.55 if is_crop else 0.28)))
+        min_bh = 16 if is_crop else max(16, int(h * 0.032))
+        max_bh = (rh - 1) if is_crop else max(min_bh + 12, int(h * 0.14))
+
+        ridge = np.zeros((rh, rw), dtype=np.uint8)
+        for y in range(1, rh - 1):
+            cur = lum[y]
+            d_up = cur - lum[y - 1]
+            d_dn = cur - lum[y + 1]
+            mask = (cur >= 92.0) & (d_up >= 28.0) & (d_dn >= 28.0)
+            # Tolerar borde de 2px con el píxel vecino en la otra dirección
+            if y >= 2:
+                mask |= (cur >= 92.0) & ((cur - lum[y - 2]) >= 32.0) & (d_dn >= 35.0)
+            if y <= rh - 3:
+                mask |= (cur >= 92.0) & (d_up >= 35.0) & ((cur - lum[y + 2]) >= 32.0)
+            ridge[y] = mask.astype(np.uint8)
+
+        # Extraer segmentos horizontales continuos en cada fila candidata
+        segs = []
+        close_k = np.ones((1, 9), np.uint8)
+        for y in range(1, rh - 1):
+            if int(ridge[y].sum()) < int(min_bw * 0.65):
+                continue
+            closed = cv2.morphologyEx(ridge[y:y + 1, :], cv2.MORPH_CLOSE, close_k)[0]
+            xs = np.where(closed > 0)[0]
+            if len(xs) < min_bw:
+                continue
+            gaps = np.where(np.diff(xs) > 1)[0]
+            starts = np.r_[0, gaps + 1]
+            ends = np.r_[gaps, len(xs) - 1]
+            for si, ei in zip(starts, ends):
+                sx0, sx1 = int(xs[si]), int(xs[ei])
+                sw = sx1 - sx0 + 1
+                if sw >= min_bw and float(ridge[y, sx0:sx1 + 1].mean()) >= 0.72:
+                    segs.append((y, sx0, sx1, sw))
+
+        # Agrupar filas vecinas (±1px) por el mismo borde para no duplicar
+        best = None
+        for i in range(len(segs)):
+            y0, x0a, x1a, wa = segs[i]
+            for j in range(i + 1, len(segs)):
+                y1, x0b, x1b, wb = segs[j]
+                bh = y1 - y0
+                if bh < min_bh:
+                    continue
+                if bh > max_bh:
+                    break
+                ox0 = max(x0a, x0b)
+                ox1 = min(x1a, x1b)
+                ov = ox1 - ox0 + 1
+                if ov < int(0.75 * max(wa, wb)):
+                    continue
+                if (ov / float(bh)) < 4.2:
+                    continue
+                # Interior oscuro entre bordes (excluyendo 2px de cada borde)
+                iy0 = y0 + 2
+                iy1 = y1 - 2
+                if iy1 <= iy0 + 8:
+                    continue
+                ix0 = ox0 + 8
+                ix1 = ox1 - 8
+                if ix1 <= ix0 + 80:
+                    continue
+                inter_lum = lum[iy0:iy1, ix0:ix1]
+                mean_lum = float(inter_lum.mean())
+                if mean_lum > 95.0 or mean_lum < 12.0:
+                    continue
+                white_ratio = float((inter_lum > 155.0).mean())
+                if not (0.015 <= white_ratio <= 0.50):
+                    continue
+
+                # Guardia anti-falsos positivos: tinte cálido/dorado en bordes u hojas amarillas en esquinas
+                top_gb = float((g[y0, ox0:ox1 + 1] - b[y0, ox0:ox1 + 1]).mean())
+                bot_gb = float((g[y1, ox0:ox1 + 1] - b[y1, ox0:ox1 + 1]).mean())
+                border_warm = (top_gb >= 6.0 and bot_gb >= 4.0) or (max(top_gb, bot_gb) >= 18.0)
+
+                leaf_px = 0
+                if not border_warm:
+                    for cx, cy in ((ox0, y0), (ox1, y0), (ox0, y1), (ox1, y1)):
+                        lx0, lx1 = max(0, cx - 10), min(rw, cx + 11)
+                        ly0, ly1 = max(0, cy - 10), min(rh, cy + 11)
+                        patch_r = r[ly0:ly1, lx0:lx1]
+                        patch_g = g[ly0:ly1, lx0:lx1]
+                        patch_b = b[ly0:ly1, lx0:lx1]
+                        leaf_px += int(((patch_r > 145) & (patch_g > 125) & ((patch_r - patch_b) > 40)).sum())
+                if not border_warm and leaf_px < 20:
+                    continue
+
+                score = float(ov) * (1.0 - min(0.8, mean_lum / 120.0))
+                if best is None or score > best[0]:
+                    abs_x0 = rx0 + ox0
+                    abs_y0 = ry0 + y0
+                    abs_x1 = rx0 + ox1
+                    abs_y1 = ry0 + y1
+                    best = (
+                        score,
+                        {
+                            "rect": (int(abs_x0), int(abs_y0), int(abs_x1), int(abs_y1)),
+                            "text_rect": (
+                                int(abs_x0 + 14),
+                                int(abs_y0 + 3),
+                                int(max(abs_x0 + 20, abs_x1 - 14)),
+                                int(max(abs_y0 + 8, abs_y1 - 3)),
+                            ),
+                        },
+                    )
+        return best[1] if best is not None else None
+    except Exception:
+        return None
+
+
 def detect_sacred_power_warning_cv(img, region=None):
     """Detecta la franja azul semitransparente de advertencia 'A minimum of X Sacred Power is needed'."""
     if not CV_AVAILABLE:

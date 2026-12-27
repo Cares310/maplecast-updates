@@ -1,7 +1,7 @@
 {
-  "version": "1.2.7",
+  "version": "1.2.8",
   "released_at": "2026-12-27",
-  "notes": "Soni3Laws v1.2.7: foco seguro anti-NPC (barra de título y HUD HP/MP), elimina re-clic sobre el mapa tras ESC al abrir World Map y añade detección/cierre automático de diálogos NPC.",
+  "notes": "Soni3Laws v1.2.8: confirmación de Frenzy con línea base ambiental y recasteo preventivo en mapas Sacred Power, guardia anti-cuerda en selección de canal y combat jump, confirmación de FSR por banner Burning Stage 10 (Skip CD), foco seguro en los 7 clics restantes, wait_for_screen_load blindado para mapas oscuros y cierre de diálogo NPC al volver a ciudad.",
   "files": [
     "app_live_board.py",
     "support_tools.py",
@@ -26,6 +26,6 @@
     "assets/town_buff_f6.png"
   ],
   "exe_file": "Soni3Laws.exe",
-  "exe_url": "https://github.com/Cares310/maplecast-updates/releases/download/v1.2.7/Soni3Laws.exe",
-  "exe_sha256": "dd2579bdcf9a6eaad1fb5bc2c63c256f36f894024bf71c79b46f6fa256da132b"
+  "exe_url": "https://github.com/Cares310/maplecast-updates/releases/download/v1.2.8/Soni3Laws.exe",
+  "exe_sha256": "0b6594c9ae16ab15521d3148346dd8acb232cb6e322f1e7863ca2ffbd15dca6d"
 }

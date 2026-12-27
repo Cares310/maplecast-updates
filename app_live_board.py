@@ -198,7 +198,7 @@ LIVE_REFRESH_INTERVAL_SEC = 15.0
 BRIDGE_STALE_SEC = 120.0
 BRIDGE_CMD_TTL_SEC = 180.0
 APP_NAME = "Soni3Laws"
-APP_VERSION = "1.2.7"
+APP_VERSION = "1.2.8"
 REQUIRED_USERSCRIPT_MIN_VER = (5, 6)
 PRIORITY_WATCH_ROUNDS = 2
 MAX_CONSECUTIVE_ABORTED_ROUNDS = 3
@@ -5199,7 +5199,7 @@ class MapleCastLiveBoardApp:
 
             wmap_k = self._get_keybind("_world_map_key_cache", "w")
             self.set_status(f"🤖 1/2: Abriendo World Map ({wmap_k.upper()}) para localizar SEARCH...", "#FFD54F")
-            pyautogui.click(fx, fy)
+            self._click_game_focus_safe(relock=False)
             time.sleep(0.18)
             located = self.auto_locate_world_map_search(save_if_drifted=True)
             if located is None:
@@ -5207,7 +5207,7 @@ class MapleCastLiveBoardApp:
                 time.sleep(0.60)
                 located = self.auto_locate_world_map_search(save_if_drifted=True)
             if located is None:
-                pyautogui.click(fx, fy)
+                self._click_game_focus_safe(relock=False)
                 time.sleep(0.15)
                 pydirectinput.press(wmap_k)
                 time.sleep(0.65)
@@ -5238,14 +5238,14 @@ class MapleCastLiveBoardApp:
                 time.sleep(0.25)
 
             self.set_status("🤖 2/2: Abriendo Canales (|) para localizar CH.1–CH.31...", "#CE93D8")
-            pyautogui.click(fx, fy)
+            self._click_game_focus_safe(relock=False)
             self._park_mouse_away_from_channels()
             time.sleep(0.12)
             self.open_channel_dialog()
             time.sleep(0.45)
             ch_det = self.detect_active_channel_in_grid(force_auto=True)
             if ch_det is None:
-                pyautogui.click(fx, fy)
+                self._click_game_focus_safe(relock=False)
                 self._park_mouse_away_from_channels()
                 time.sleep(0.12)
                 self.open_channel_dialog()
@@ -8939,47 +8939,60 @@ class MapleCastLiveBoardApp:
             return (rx, ry)
 
     def wait_for_screen_load(self, min_wait=1.0, max_wait=4.0, post_bright_wait=0.18, fast_channel=False, return_saw_dark=False):
+        """Espera a que termine la carga del mapa distinguiendo fade negro uniforme de mapas oscuros con textura."""
         start_t = time.time()
         fx, fy = self._get_safe_game_focus_coords()
-        left, top = max(0, int(fx - 40)), max(0, int(fy - 40))
+        pw, ph = 360, 220
+        try:
+            sw, sh = pyautogui.size()
+            left = max(0, min(int(sw) - pw, int(fx - pw // 2))) if sw > pw else 0
+            top = max(0, min(int(sh) - ph, int(fy - ph // 2))) if sh > ph else 0
+            grab_w = min(pw, int(sw)) if sw > 0 else pw
+            grab_h = min(ph, int(sh)) if sh > 0 else ph
+        except Exception:
+            left, top = max(0, int(fx - pw // 2)), max(0, int(fy - ph // 2))
+            grab_w, grab_h = pw, ph
         saw_dark = False
-        last_lum = None
+        last_black_fade = False
         try:
             with mss.MSS() as sct:
                 if fast_channel:
                     time.sleep(0.40)
                     while (time.time() - start_t) < max_wait and not self.stop_requested:
-                        shot = sct.grab({"left": left, "top": top, "width": 80, "height": 80})
-                        patch = Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX").resize((16, 16))
+                        shot = sct.grab({"left": left, "top": top, "width": grab_w, "height": grab_h})
+                        patch = Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX").resize((24, 16))
                         pxs = list(patch.getdata())
-                        avg_lum = sum(0.299 * r + 0.587 * g + 0.114 * b for r, g, b in pxs) / len(pxs)
-                        last_lum = avg_lum
-                        if avg_lum < 18.0:
+                        lums = [0.299 * r + 0.587 * g + 0.114 * b for r, g, b in pxs]
+                        avg_lum = sum(lums) / len(lums)
+                        std_lum = (sum((lv - avg_lum) ** 2 for lv in lums) / len(lums)) ** 0.5
+                        is_black_fade = (avg_lum < 14.0 and std_lum < 10.0)
+                        last_black_fade = is_black_fade
+                        if is_black_fade:
                             saw_dark = True
-                        elif (saw_dark and avg_lum >= 20.0) or ((time.time() - start_t) >= 1.05 and avg_lum >= 20.0):
+                        elif (saw_dark and not is_black_fade) or ((time.time() - start_t) >= 1.05 and not is_black_fade):
                             time.sleep(post_bright_wait)
                             return (True, saw_dark) if return_saw_dark else True
                         time.sleep(0.07)
                 else:
                     time.sleep(0.25)
                     while (time.time() - start_t) < max_wait and not self.stop_requested:
-                        shot = sct.grab({"left": left, "top": top, "width": 80, "height": 80})
-                        patch = Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX").resize((16, 16))
+                        shot = sct.grab({"left": left, "top": top, "width": grab_w, "height": grab_h})
+                        patch = Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX").resize((24, 16))
                         pxs = list(patch.getdata())
-                        avg_lum = sum(0.299 * r + 0.587 * g + 0.114 * b for r, g, b in pxs) / len(pxs)
-                        last_lum = avg_lum
-                        if avg_lum < 22.0:
+                        lums = [0.299 * r + 0.587 * g + 0.114 * b for r, g, b in pxs]
+                        avg_lum = sum(lums) / len(lums)
+                        std_lum = (sum((lv - avg_lum) ** 2 for lv in lums) / len(lums)) ** 0.5
+                        is_black_fade = (avg_lum < 14.0 and std_lum < 10.0)
+                        last_black_fade = is_black_fade
+                        if is_black_fade:
                             saw_dark = True
-                        elif (time.time() - start_t) >= min_wait and avg_lum >= 20.0:
+                        elif (time.time() - start_t) >= min_wait and not is_black_fade:
                             time.sleep(post_bright_wait)
                             return (True, saw_dark) if return_saw_dark else True
                         time.sleep(0.10)
         except Exception:
             time.sleep(0.30)
-        if last_lum is not None and last_lum < 20.0:
-            ok = False
-        else:
-            ok = not self.stop_requested
+        ok = (not last_black_fade) and (not self.stop_requested)
         return (ok, saw_dark) if return_saw_dark else ok
 
     def wait_for_channel_transition(self, max_wait=3.6, post_bright_wait=0.11):
@@ -10075,7 +10088,7 @@ class MapleCastLiveBoardApp:
         # Etapa 2: si no hubo resultado (o se detectó pegado viejo), volver a sincronizar portapapeles y reintentar Ctrl+V
         if not found and not self.stop_requested:
             self._prepare_clipboard_for_remote_paste(effective_term)
-            pyautogui.click(focus_x, focus_y)
+            self._click_game_focus_safe(relock=False)
             time.sleep(0.35)
             self._clear_and_paste_search(search_x, search_y, text_to_copy=None, thorough_clear=True)
             found = self._wait_for_search_result_row(timeout=1.8)
@@ -10148,7 +10161,7 @@ class MapleCastLiveBoardApp:
             )
             if self._is_world_map_search_open():
                 self._prepare_clipboard_for_remote_paste(search_term)
-                pyautogui.click(focus_x, focus_y)
+                self._click_game_focus_safe(relock=False)
                 time.sleep(0.25)
                 self._clear_and_paste_search(search_x, search_y, text_to_copy=None, thorough_clear=True)
                 if self._wait_for_search_result_row(timeout=1.8):
@@ -10262,7 +10275,7 @@ class MapleCastLiveBoardApp:
                             for open_try in range(2):
                                 if wmap_open or self.stop_requested:
                                     break
-                                pyautogui.click(focus_x, focus_y)
+                                self._click_game_focus_safe(relock=False)
                                 time.sleep(0.15)
                                 pydirectinput.press(wmap_k)
                                 time.sleep(0.55)
@@ -11080,10 +11093,11 @@ class MapleCastLiveBoardApp:
         # Paso B: auto-recalibración por si el panel se movió respecto a los anchors cacheados
         if not self.stop_requested:
             refreshed_ch = self.detect_active_channel_in_grid(force_auto=True)
+            if refreshed_ch is None:
+                return None
             if refreshed_ch == t_ch:
                 return t_ch
-            if refreshed_ch is not None:
-                now_ch = refreshed_ch
+            now_ch = refreshed_ch
             if self._auto_channel_anchors is not None:
                 cx2, cy2 = self.get_channel_cell_coords(t_ch, anchors_override=self._auto_channel_anchors)
                 if abs(cx2 - cx) > 6 or abs(cy2 - cy) > 6:
@@ -11092,28 +11106,40 @@ class MapleCastLiveBoardApp:
                     read_ch2 = self.detect_active_channel_in_grid()
                     if read_ch2 == t_ch:
                         return t_ch
-                    if read_ch2 is not None:
-                        now_ch = read_ch2
+                    if read_ch2 is None:
+                        refreshed_ch2 = self.detect_active_channel_in_grid(force_auto=True)
+                        if refreshed_ch2 is None:
+                            return None
+                        read_ch2 = refreshed_ch2
+                        if read_ch2 == t_ch:
+                            return t_ch
+                    now_ch = read_ch2
 
         # Paso C: respaldo con flechas rápidas para micro-ajuste si el clic no bastó
+        # Guardia anti-cuerda/gameplay: jamás enviar flechas (en especial 'down'/'up') si CHANNEL CHANGE se cerró.
         if now_ch is not None and now_ch != t_ch and not self.stop_requested:
             for _pass in range(2):
                 if self.stop_requested:
                     return now_ch
+                if self.detect_active_channel_in_grid() is None:
+                    return None
                 moves = compute_arrow_path(now_ch, t_ch)
                 if not moves:
                     break
                 for mk in moves:
                     if self.stop_requested:
                         return now_ch
+                    if mk in ("down", "up") and self.detect_active_channel_in_grid() is None:
+                        return None
                     pydirectinput.press(mk)
                     time.sleep(0.065)
                 time.sleep(0.15)
                 read_ch3 = self.detect_active_channel_in_grid()
                 if read_ch3 == t_ch:
                     return t_ch
-                if read_ch3 is not None:
-                    now_ch = read_ch3
+                if read_ch3 is None:
+                    return None
+                now_ch = read_ch3
         return now_ch
 
     def _enter_channel_by_double_click(self, cur_ch, t_ch, cc_attempt=1):
@@ -11253,6 +11279,7 @@ class MapleCastLiveBoardApp:
             return "DEAD"
 
         verified_ok = False
+        skipped_cc = False
         pre_opened_ch = None
         last_seen_ch = None
 
@@ -11261,6 +11288,7 @@ class MapleCastLiveBoardApp:
             if self.current_channel == t_ch:
                 if not strict_verify:
                     verified_ok = True
+                    skipped_cc = True
                 else:
                     self.set_status(f"🛡️ Verificando en pantalla Ch {t_ch:02d}...", "#80DEEA")
                     actual_ch, dlg_open = self.verify_current_channel_on_screen(t_ch)
@@ -11355,7 +11383,7 @@ class MapleCastLiveBoardApp:
                         self.log_event(
                             f"🛡️ Pre-CC: seleccionado Ch {rem_ch}, objetivo Ch {t_ch:02d} (intento {cc_attempt}/3) -> reintentando..."
                         )
-                        if getattr(self, "_combat_jump_cc_cache", False) and not self.stop_requested:
+                        if rem_ch is not None and getattr(self, "_combat_jump_cc_cache", False) and not self.stop_requested:
                             pydirectinput.press("alt")
                             time.sleep(0.26)
                             if getattr(self, "_metrics", None) is not None:
@@ -11439,7 +11467,8 @@ class MapleCastLiveBoardApp:
                 self.update_memory_badge()
                 return "DEAD"
 
-        # Guardia pre-casteo: cerrar Menú Escape si apareció y confirmar canal antes de pulsar Espacio
+        # Guardia pre-casteo: cerrar Menú Escape o diálogo NPC si apareció y confirmar canal antes de pulsar Espacio
+        self.dismiss_npc_dialog_if_open(context="pre_cast")
         if self.dismiss_escape_menu_if_open(context="pre_cast") and not self.stop_requested:
             self.log_event(f"🛡️ Menú Escape cerrado antes de castear Ch {t_ch:02d} -> verificando canal y continuando casteo...")
             actual_ch, _dlg = self.verify_current_channel_on_screen(t_ch)
@@ -11454,32 +11483,78 @@ class MapleCastLiveBoardApp:
         # Castear con tecla Frenzy únicamente tras verificar el canal correcto (mouse ya desbloqueado)
         frenzy_k = self._get_keybind("_frenzy_key_cache", "space")
         frenzy_lbl = "Espacio" if frenzy_k == "space" else frenzy_k.upper()
-        pre_cast_img = None
+        settle_wait = 0.35 if skipped_cc else 0.22
+        self.set_status(f"✅ Verificado Ch {t_ch:02d} ➔ Casteando ({frenzy_lbl})...", "#00D26A")
+        time.sleep(settle_wait)
+
+        pre_cast_img0 = None
+        pre_cast_img1 = None
+        ambient_diff = 0.0
+        sacred_warn = False
         if do_frenzy_confirm and CV_VISION and vision_cv is not None:
             try:
-                pre_cast_img, _, _ = self._grab_full_screen_for_cv()
+                pre_cast_img0, _, _ = self._grab_full_screen_for_cv()
+                time.sleep(0.14)
+                pre_cast_img1, _, _ = self._grab_full_screen_for_cv()
+                ambient_diff = float(vision_cv.compute_gameplay_activity_diff_cv(pre_cast_img0, pre_cast_img1))
+                sacred_warn = bool(
+                    hasattr(vision_cv, "detect_sacred_power_warning_cv")
+                    and vision_cv.detect_sacred_power_warning_cv(pre_cast_img1)
+                )
             except Exception:
-                pre_cast_img = None
-        self.set_status(f"✅ Verificado Ch {t_ch:02d} ➔ Casteando ({frenzy_lbl})...", "#00D26A")
-        time.sleep(0.10)
+                pre_cast_img0 = None
+                pre_cast_img1 = None
+
         pydirectinput.keyDown(frenzy_k)
-        time.sleep(0.08)
+        time.sleep(0.09)
         pydirectinput.keyUp(frenzy_k)
-        time.sleep(0.28)
+        time.sleep(0.32)
         recast_done = False
-        if do_frenzy_confirm and pre_cast_img is not None and not self.stop_requested and CV_VISION and vision_cv is not None:
+        if do_frenzy_confirm and pre_cast_img1 is not None and not self.stop_requested and CV_VISION and vision_cv is not None:
             try:
                 post_cast_img, _, _ = self._grab_full_screen_for_cv()
-                if vision_cv.compute_gameplay_activity_diff_cv(pre_cast_img, post_cast_img) < 1.2:
+                cast_diff = float(vision_cv.compute_gameplay_activity_diff_cv(pre_cast_img1, post_cast_img))
+                no_activity = (cast_diff < 1.2)
+                ambiguous_noisy = (ambient_diff >= 1.0 and cast_diff <= max(1.2, ambient_diff * 1.28))
+                if no_activity or ambiguous_noisy or sacred_warn:
                     if _revived_or_in_town() or self.revive_if_dead():
                         return "DEAD"
-                    if not self.dismiss_escape_menu_if_open(context="frenzy_confirm"):
-                        self.log_event(f"🔁 Sin animación tras {frenzy_lbl} en Ch {t_ch:02d} -> recasteando Frenzy...")
-                        pydirectinput.keyDown(frenzy_k)
-                        time.sleep(0.08)
-                        pydirectinput.keyUp(frenzy_k)
-                        time.sleep(0.26)
-                        recast_done = True
+                    esc_closed = self.dismiss_escape_menu_if_open(context="frenzy_confirm")
+                    npc_closed = self.dismiss_npc_dialog_if_open(context="frenzy_confirm")
+                    if no_activity:
+                        self._click_game_focus_safe(relock=False)
+                        time.sleep(0.10)
+                    if esc_closed or npc_closed:
+                        self.log_event(f"🔁 Diálogo/Menú cerrado tras {frenzy_lbl} en Ch {t_ch:02d} -> recasteando Frenzy...")
+                    elif no_activity:
+                        self.log_event(f"🔁 Sin animación tras {frenzy_lbl} en Ch {t_ch:02d} (diff={cast_diff:.2f}) -> recasteando Frenzy...")
+                    elif ambiguous_noisy:
+                        self.log_event(
+                            f"🔁 Actividad ambiental alta en Ch {t_ch:02d} (amb={ambient_diff:.2f}, cast={cast_diff:.2f}) -> recasteando Frenzy..."
+                        )
+                    else:
+                        self.log_event(f"🔁 Mapa Sacred Power en Ch {t_ch:02d} -> recasteo preventivo de Frenzy...")
+                    time.sleep(0.32)
+                    pydirectinput.keyDown(frenzy_k)
+                    time.sleep(0.09)
+                    pydirectinput.keyUp(frenzy_k)
+                    time.sleep(0.32)
+                    recast_done = True
+                    post_recast_img, _, _ = self._grab_full_screen_for_cv()
+                    recast_diff = float(vision_cv.compute_gameplay_activity_diff_cv(post_cast_img, post_recast_img))
+                    if cast_diff < 0.8 and recast_diff < 0.8:
+                        if getattr(self, "_metrics", None) is not None:
+                            self._metrics.record_frenzy(recast=recast_done)
+                            self._metrics.record_channel(
+                                self.current_map_key, self.current_map_label, False, time.time() - ch_t0, channel=t_ch
+                            )
+                        self._last_channel_error = (
+                            f"Frenzy sin respuesta visual tras recasteo en '{self.current_map_label}' (CH. {t_ch:02d})."
+                        )
+                        self.log_event(
+                            f"⚠️ Frenzy sin respuesta visual tras recasteo en '{self.current_map_label}' (Ch {t_ch:02d}) -> marcando canal con error para reintento."
+                        )
+                        return False
             except Exception:
                 pass
         if getattr(self, "_metrics", None) is not None:
@@ -11516,6 +11591,7 @@ class MapleCastLiveBoardApp:
             pydirectinput.press("esc")
             time.sleep(0.20)
         self.dismiss_escape_menu_if_open(context="return_town")
+        self.dismiss_npc_dialog_if_open(context="return_town")
         before_feat = self._capture_minimap_features()
         self._click_game_focus_safe(relock=False)
         time.sleep(0.15)
@@ -12278,6 +12354,49 @@ class MapleCastLiveBoardApp:
             return False
         return (ent.key, ch_int) not in self._fsr_done_this_round
 
+    def _detect_burning_stage10_banner(self):
+        """
+        Detecta el banner 'Burning Stage 10: 100% Bonus EXP!' en pantalla (exclusivo para
+        confirmar casteo de FSR cuando salta Skip Cooldown).
+        Devuelve 'stage10_ocr', 'banner_cv', o None.
+        """
+        if not CV_VISION or vision_cv is None or not hasattr(vision_cv, "detect_burning_stage_banner_cv"):
+            return None
+        try:
+            game_img = None
+            try:
+                box = self._get_game_scan_box()
+                if box and box.get("width", 0) >= 260 and box.get("height", 0) >= 160:
+                    with mss.MSS() as sct:
+                        shot = sct.grab(box)
+                        game_img = Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")
+            except Exception:
+                game_img = None
+            if game_img is None:
+                full_img, ox, oy = self._grab_full_screen_for_cv()
+                excl = self._get_own_window_rects(ox, oy)
+                bgr = vision_cv._mask_excluded_rects(vision_cv.to_bgr(full_img), excl)
+                game_img = Image.fromarray(bgr[:, :, ::-1])
+            det = vision_cv.detect_burning_stage_banner_cv(game_img)
+            if det is None:
+                return None
+            t_rect = det.get("text_rect") or det.get("rect")
+            if t_rect is not None and hasattr(self, "_ocr_pil_text"):
+                try:
+                    crop = game_img.crop(tuple(int(v) for v in t_rect))
+                    txt = str(self._ocr_pil_text(crop, scale=2.0, enhance=True) or "").strip()
+                except Exception:
+                    txt = ""
+                if txt:
+                    low = txt.lower()
+                    if re.search(r"\b10\b|100\s*%|100", low):
+                        return "stage10_ocr"
+                    if re.search(r"stage\s*[1-9](?!\d)", low) or re.search(r"\b[1-9]0\s*%", low):
+                        return None
+            return "banner_cv"
+        except Exception:
+            return None
+
     def try_cast_fsr_in_current_map(self, ent, ch, after_frenzy=False):
         """Pulsa la tecla 2 (FSR) solo en el canal exacto y si no está en cooldown; encola clic en ✓ +FSR en la web."""
         if self.stop_requested:
@@ -12342,6 +12461,8 @@ class MapleCastLiveBoardApp:
 
         st2 = "READY" if state == "READY" else state
         info2 = None
+        confirmed_by_burning10 = False
+        b10_before = self._detect_burning_stage10_banner() if state == "READY" else None
         for _attempt in range(3 if state == "READY" else 1):
             if self.stop_requested:
                 return "STOPPED"
@@ -12352,16 +12473,45 @@ class MapleCastLiveBoardApp:
             if state != "READY":
                 break
             st2, info2 = self.check_fsr_ready_on_screen(update_ui=False, skip_local_grace=True)
-            if st2 in ("ON_CD", "ON_CD_WEB") or st2 != "READY":
+            if st2 in ("ON_CD", "ON_CD_WEB"):
                 break
+            if st2 == "READY":
+                # Skip CD: aunque FSR no entre en cooldown, comprobar banner 'Burning Stage 10'
+                b10_after = self._detect_burning_stage10_banner()
+                if b10_after is not None and (b10_before is None or b10_after == "stage10_ocr"):
+                    confirmed_by_burning10 = True
+                    break
+                continue
+            break
 
-        if state == "READY" and st2 not in ("ON_CD", "ON_CD_WEB"):
+        if state == "READY" and st2 not in ("ON_CD", "ON_CD_WEB") and not confirmed_by_burning10:
             self._town_fsr_fail_until[(ent.key, int(ch))] = time.time() + 60.0
             self.log_event(
                 f"⚠️ FSR no entró en CD tras pulsar tecla {fsr_lbl} en {ent.label} (Ch {ch}) (post={st2}) -> NO se marcó ✓ +FSR en la web."
             )
             self.set_status(f"⚠️ FSR no entró en CD en {ent.label} (Ch {ch}) — sin confirmar en web", "#FFB74D")
             return "NOT_CAST"
+
+        if confirmed_by_burning10:
+            self._fsr_done_this_round.add((ent.key, int(ch)))
+            self.queue_web_click_fsr(ent.label, ent.key, ch)
+            ready_info = dict(info2) if isinstance(info2, dict) else {}
+            ready_info["ready"] = True
+            ready_info["reason"] = "skip_cd_burning_stage10"
+            self._record_fsr_cv_state("READY", ready_info)
+            if getattr(self, "_metrics", None) is not None:
+                self._metrics.record_fsr("cast", ent.key, ent.label)
+            if self._discord_flag("_discord_alert_fsr_cache", "discord_alert_fsr_var", default=False):
+                self._notify_discord(
+                    "🔥 FSR Completado (Skip CD)",
+                    f"Casteado FSR (Tecla `{fsr_lbl}`) en **{ent.label}** · **Ch {ch}** (confirmado por *Burning Stage 10*, sin CD).",
+                    color=0xFB923C,
+                )
+            self.log_event(
+                f"🔥 FSR confirmado por banner 'Burning Stage 10' (Skip CD) en {ent.label} (Ch {ch}) -> pulsando ✓ +FSR en la web."
+            )
+            self.set_status(f"🔥 FSR listo (Skip CD) en {ent.label} (Ch {ch}) -> confirmando ✓ +FSR en web...", "#FB923C")
+            return "CAST"
 
         self._last_fsr_cast_ts = time.time()
         self._fsr_done_this_round.add((ent.key, int(ch)))
