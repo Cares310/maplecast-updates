@@ -198,11 +198,12 @@ LIVE_REFRESH_INTERVAL_SEC = 15.0
 BRIDGE_STALE_SEC = 120.0
 BRIDGE_CMD_TTL_SEC = 180.0
 APP_NAME = "Soni3Laws"
-APP_VERSION = "1.2.4"
+APP_VERSION = "1.2.5"
 REQUIRED_USERSCRIPT_MIN_VER = (5, 6)
 PRIORITY_WATCH_ROUNDS = 2
 MAX_CONSECUTIVE_ABORTED_ROUNDS = 3
 GAME_RETURN_MAX_WAIT_SEC = 1800.0
+RETRY_PASS_MIN_REMAINING_SEC = 120.0
 
 def parse_familiar_gauge_from_text(text):
     """Extrae el valor numérico (0..2000) del tooltip de Familiar Gauge de MapleStory (evita falsos 0/1)."""
@@ -9692,6 +9693,7 @@ class MapleCastLiveBoardApp:
 
     def teleport_to_map(self, search_term, display_name, already_copied_in_remote=False):
         tp_start = time.time()
+        self._last_teleport_error = ""
         rmem = getattr(self, "_route_memory", None)
         base_key = map_base_key(display_name)
         effective_term = rmem.best_search_term(base_key, search_term) if rmem is not None else search_term
@@ -11033,6 +11035,7 @@ class MapleCastLiveBoardApp:
         (respaldo automático con [Change Channel] / OpenCV / flechas) y verifica visualmente antes de Espacio.
         Devuelve True (OK verificado), False (error de canal sin castear) o 'DEAD' (murió y ya se revivió)."""
         t_ch = max(1, min(31, int(target_ch)))
+        self._last_channel_error = ""
         strict_verify = bool(getattr(self, "_verify_channel_cache", False)) or bool(force_strict_verify)
         do_frenzy_confirm = bool(getattr(self, "_confirm_frenzy_cache", False)) or bool(force_frenzy_confirm)
         ch_t0 = time.time()
@@ -11168,6 +11171,8 @@ class MapleCastLiveBoardApp:
 
                     ok_load, saw_dark = self.wait_for_channel_transition(max_wait=3.6, post_bright_wait=0.11)
                     if not ok_load or self.stop_requested:
+                        if not self.stop_requested:
+                            self._last_channel_error = f"Tiempo de espera agotado en la transición a CH. {t_ch:02d}."
                         return False
                     if _revived_or_in_town() or self.revive_if_dead():
                         return "DEAD"
@@ -12730,6 +12735,14 @@ class MapleCastLiveBoardApp:
         self._safe_ui(self.refresh_treeview)
         return "ERROR_CHANNEL"
 
+    def _has_time_for_retry_pass(self, min_remaining_sec=RETRY_PASS_MIN_REMAINING_SEC):
+        """Indica si a la rotación actual le quedan al menos min_remaining_sec (por defecto 2 min)."""
+        interval_sec = parse_interval_seconds(getattr(self, "_interval_text_cache", "8:30"), default_sec=510.0)
+        start_ts = float(getattr(self, "round_start_time", None) or time.time())
+        elapsed = max(0.0, time.time() - start_ts)
+        remaining = float(interval_sec) - elapsed
+        return (remaining >= float(min_remaining_sec), remaining)
+
     def _check_and_finish_current_map_after_menu(self):
         """Si el menú Escape (MENU) estaba abierto entre mapas, lo cierra con Esc y verifica
         si el mapa actual ya fue casteado (si faltan canales, los castea antes de seguir)."""
@@ -12942,81 +12955,108 @@ class MapleCastLiveBoardApp:
                             aborted_by_errors = True
                             break
 
-                # Paso C (Pasada 2): Volver a los mapas/canales con error antes de ir a la ciudad
+                # Paso C (Pasada 2): Volver a los mapas/canales con error solo si quedan >= 2 min en la rotación
                 if failed_retry_queue and not self.stop_requested and not aborted_by_errors:
-                    self.log_event(f"🔁 Volviendo a {len(failed_retry_queue)} mapa(s) con error para completar el casteo...")
-                    self.set_status(f"🔁 Reintentando {len(failed_retry_queue)} mapa(s) con error antes de terminar...", "#FFB74D")
-                    retry_consec_map_errors = 0
-                    retry_consec_ch_errors = 0
-                    for rkey in failed_retry_queue:
-                        if self.stop_requested:
-                            break
-                        if (
-                            self._bridge_payload is not None
-                            and (time.time() - self._bridge_ts) <= BRIDGE_STALE_SEC
-                            and (time.time() - self._last_live_merge_ts) >= 10.0
-                        ):
-                            self.refresh_from_bridge_live(force=True)
-                        with self._entries_lock:
-                            ent = self.entries_by_key.get(rkey)
-                        if ent is None:
-                            continue
-                        self._check_and_finish_current_map_after_menu()
-                        if self.stop_requested:
-                            break
-                        try:
-                            is_retry_eff = ("error" in (ent.status or "").lower()) or bool(getattr(ent, "failed_channels", None))
-                            r_outcome = self._execute_live_map_entry(ent, is_retry=is_retry_eff)
-                        except Exception as map_ex:
-                            if getattr(self, "_metrics", None) is not None:
-                                self._metrics.record_incident("exception")
-                            self.log_event(f"🚨 Excepción en mapa '{ent.label}' (Pasada 2): {type(map_ex).__name__}: {map_ex}")
-                            ent.status = "Error Mapa (excepción)"
-                            if not hasattr(ent, "failed_channels") or ent.failed_channels is None:
-                                ent.failed_channels = set()
-                            ent.failed_channels.update(int(c) for c in ent.channels)
-                            self._safe_ui(self.refresh_treeview)
-                            self._reset_game_screen_clean(context="map_exception_r2")
-                            r_outcome = "ERROR_MAP"
-                        if r_outcome == "STOPPED":
-                            break
-                        if r_outcome == "OK":
-                            recovered_count += 1
-                            retry_consec_map_errors = 0
-                            retry_consec_ch_errors = 0
-                            time.sleep(random.uniform(0.15, 0.25))
-                        elif r_outcome == "ERROR_MAP":
-                            still_failed_count += 1
-                            retry_consec_map_errors += 1
-                            if retry_consec_map_errors >= 3:
-                                self.log_event("Demasiados errores seguidos de mapa en reintento (3). Deteniendo pasada.")
-                                self._play_error_alarm("error")
-                                self._report_error_to_discord(
-                                    "🚨 Pasada abortada: 3 errores de mapa en reintento",
-                                    getattr(self, "_last_teleport_error", "") or "Fallaron 3 reintentos consecutivos de teleport.",
-                                    map_label=ent.label,
-                                    action_taken="Recuperación profunda activada.",
-                                    phase="Pasada 2 (Abort)",
-                                    cooldown_sec=0,
-                                )
-                                aborted_by_errors = True
+                    can_retry, rem_sec = self._has_time_for_retry_pass()
+                    if not can_retry:
+                        rem_i = max(0, int(rem_sec))
+                        rem_txt = f"{rem_i // 60}m {rem_i % 60:02d}s"
+                        still_failed_count += len(failed_retry_queue)
+                        self.log_event(
+                            f"⏭️ Reintento omitido: quedan {rem_txt} en la rotación (< 2m). "
+                            f"{len(failed_retry_queue)} mapa(s) con error ya fueron avisados en Discord."
+                        )
+                        self.set_status(
+                            f"⏭️ Reintento omitido ({rem_txt} rest. < 2m) — pasando a ciudad.",
+                            "#FFB74D",
+                        )
+                    else:
+                        rem_i = max(0, int(rem_sec))
+                        self.log_event(
+                            f"🔁 Volviendo a {len(failed_retry_queue)} mapa(s) con error (quedan {rem_i // 60}m {rem_i % 60:02d}s en la rotación)..."
+                        )
+                        self.set_status(f"🔁 Reintentando {len(failed_retry_queue)} mapa(s) con error antes de terminar...", "#FFB74D")
+                        retry_consec_map_errors = 0
+                        retry_consec_ch_errors = 0
+                        for idx_r, rkey in enumerate(failed_retry_queue):
+                            if self.stop_requested:
                                 break
-                        elif r_outcome == "ERROR_CHANNEL":
-                            still_failed_count += 1
-                            retry_consec_ch_errors += 1
-                            if retry_consec_ch_errors >= 3:
-                                self.log_event("Demasiados errores seguidos de canal en reintento (3). Deteniendo pasada.")
-                                self._play_error_alarm("error")
-                                self._report_error_to_discord(
-                                    "🚨 Pasada abortada: 3 errores de canal en reintento",
-                                    getattr(self, "_last_channel_error", "") or "Fallaron 3 reintentos consecutivos de canal.",
-                                    map_label=ent.label,
-                                    action_taken="Recuperación profunda activada.",
-                                    phase="Pasada 2 (Abort)",
-                                    cooldown_sec=0,
+                            can_retry_now, rem_now = self._has_time_for_retry_pass()
+                            if not can_retry_now:
+                                skipped_n = len(failed_retry_queue) - idx_r
+                                still_failed_count += skipped_n
+                                rem_n_i = max(0, int(rem_now))
+                                self.log_event(
+                                    f"⏭️ Reintento detenido: quedan {rem_n_i // 60}m {rem_n_i % 60:02d}s (< 2m). "
+                                    f"Se omitieron {skipped_n} mapa(s) restante(s) (ya avisados en Discord)."
                                 )
-                                aborted_by_errors = True
                                 break
+                            if (
+                                self._bridge_payload is not None
+                                and (time.time() - self._bridge_ts) <= BRIDGE_STALE_SEC
+                                and (time.time() - self._last_live_merge_ts) >= 10.0
+                            ):
+                                self.refresh_from_bridge_live(force=True)
+                            with self._entries_lock:
+                                ent = self.entries_by_key.get(rkey)
+                            if ent is None:
+                                continue
+                            self._check_and_finish_current_map_after_menu()
+                            if self.stop_requested:
+                                break
+                            try:
+                                is_retry_eff = ("error" in (ent.status or "").lower()) or bool(getattr(ent, "failed_channels", None))
+                                r_outcome = self._execute_live_map_entry(ent, is_retry=is_retry_eff)
+                            except Exception as map_ex:
+                                if getattr(self, "_metrics", None) is not None:
+                                    self._metrics.record_incident("exception")
+                                self.log_event(f"🚨 Excepción en mapa '{ent.label}' (Pasada 2): {type(map_ex).__name__}: {map_ex}")
+                                ent.status = "Error Mapa (excepción)"
+                                if not hasattr(ent, "failed_channels") or ent.failed_channels is None:
+                                    ent.failed_channels = set()
+                                ent.failed_channels.update(int(c) for c in ent.channels)
+                                self._safe_ui(self.refresh_treeview)
+                                self._reset_game_screen_clean(context="map_exception_r2")
+                                r_outcome = "ERROR_MAP"
+                            if r_outcome == "STOPPED":
+                                break
+                            if r_outcome == "OK":
+                                recovered_count += 1
+                                retry_consec_map_errors = 0
+                                retry_consec_ch_errors = 0
+                                time.sleep(random.uniform(0.15, 0.25))
+                            elif r_outcome == "ERROR_MAP":
+                                still_failed_count += 1
+                                retry_consec_map_errors += 1
+                                if retry_consec_map_errors >= 3:
+                                    self.log_event("Demasiados errores seguidos de mapa en reintento (3). Deteniendo pasada.")
+                                    self._play_error_alarm("error")
+                                    self._report_error_to_discord(
+                                        "🚨 Pasada abortada: 3 errores de mapa en reintento",
+                                        getattr(self, "_last_teleport_error", "") or "Fallaron 3 reintentos consecutivos de teleport.",
+                                        map_label=ent.label,
+                                        action_taken="Recuperación profunda activada.",
+                                        phase="Pasada 2 (Abort)",
+                                        cooldown_sec=0,
+                                    )
+                                    aborted_by_errors = True
+                                    break
+                            elif r_outcome == "ERROR_CHANNEL":
+                                still_failed_count += 1
+                                retry_consec_ch_errors += 1
+                                if retry_consec_ch_errors >= 3:
+                                    self.log_event("Demasiados errores seguidos de canal en reintento (3). Deteniendo pasada.")
+                                    self._play_error_alarm("error")
+                                    self._report_error_to_discord(
+                                        "🚨 Pasada abortada: 3 errores de canal en reintento",
+                                        getattr(self, "_last_channel_error", "") or "Fallaron 3 reintentos consecutivos de canal.",
+                                        map_label=ent.label,
+                                        action_taken="Recuperación profunda activada.",
+                                        phase="Pasada 2 (Abort)",
+                                        cooldown_sec=0,
+                                    )
+                                    aborted_by_errors = True
+                                    break
 
                 dur = int(time.time() - self.round_start_time)
                 with self._entries_lock:
