@@ -198,7 +198,7 @@ LIVE_REFRESH_INTERVAL_SEC = 15.0
 BRIDGE_STALE_SEC = 120.0
 BRIDGE_CMD_TTL_SEC = 180.0
 APP_NAME = "Soni3Laws"
-APP_VERSION = "1.2.8"
+APP_VERSION = "1.2.9"
 REQUIRED_USERSCRIPT_MIN_VER = (5, 6)
 PRIORITY_WATCH_ROUNDS = 2
 MAX_CONSECUTIVE_ABORTED_ROUNDS = 3
@@ -8407,27 +8407,27 @@ class MapleCastLiveBoardApp:
         return (360, 380)
 
     def _get_npc_safe_click_focus_coords(self, allow_live_detect=True):
-        """Punto seguro para clicar y enfocar MapleStory sin tocar NPCs ni Quick Move (barra de título > HP bar HUD > fallback)."""
-        vp = getattr(self, "_cv_game_viewport", None)
-        if isinstance(vp, dict):
-            if vp.get("titlebar_focus"):
-                return (int(vp["titlebar_focus"][0]), int(vp["titlebar_focus"][1]))
-            if vp.get("hud_focus"):
-                return (int(vp["hud_focus"][0]), int(vp["hud_focus"][1]))
-        if allow_live_detect:
-            vp = self.detect_game_viewport_live()
-            if isinstance(vp, dict):
-                if vp.get("titlebar_focus"):
-                    return (int(vp["titlebar_focus"][0]), int(vp["titlebar_focus"][1]))
-                if vp.get("hud_focus"):
-                    return (int(vp["hud_focus"][0]), int(vp["hud_focus"][1]))
-        if getattr(self, "_cv_game_viewport", None) is None:
-            win_box = self._get_auto_game_window_box()
-            if win_box is not None and win_box.get("width", 0) >= 400:
+        """Punto seguro DENTRO del cliente de MapleStory/CRD sin tocar NPCs ni Quick Move (HP bar HUD > borde inferior HUD > fallback).
+        Nunca clica la barra de título del SO porque eso NO enfoca el canvas de Chrome Remote Desktop ni sincroniza el portapapeles."""
+        def _extract_hud_pt(vp_obj):
+            if not isinstance(vp_obj, dict):
+                return None
+            if vp_obj.get("hud_focus"):
+                return (int(vp_obj["hud_focus"][0]), int(vp_obj["hud_focus"][1]))
+            if vp_obj.get("width", 0) >= 300 and vp_obj.get("height", 0) >= 200:
                 return (
-                    int(win_box["left"] + win_box["width"] * 0.35),
-                    max(4, int(win_box["top"] + 12)),
+                    int(vp_obj["left"] + vp_obj["width"] * 0.48),
+                    int(vp_obj["top"] + vp_obj["height"] - max(18, int(vp_obj["height"] * 0.05))),
                 )
+            return None
+
+        pt = _extract_hud_pt(getattr(self, "_cv_game_viewport", None))
+        if pt is not None:
+            return pt
+        if allow_live_detect:
+            pt = _extract_hud_pt(self.detect_game_viewport_live())
+            if pt is not None:
+                return pt
         return self._get_safe_game_focus_coords()
 
     def _click_game_focus_safe(self, relock=False, allow_live_detect=True):
@@ -10021,11 +10021,9 @@ class MapleCastLiveBoardApp:
                     time.sleep(0.18)
                     self.dismiss_escape_menu_if_open(context="open_world_map")
                     self.dismiss_npc_dialog_if_open(context="open_world_map")
-                    # Re-clicar solo si hay punto seguro verificado (barra de título o HUD HP); nunca el centro del mapa tras ESC
+                    # Re-clicar solo si hay HUD HP seguro verificado (nunca barra de título del SO ni centro del mapa tras ESC)
                     vp_cached = getattr(self, "_cv_game_viewport", None)
-                    safe_pt = None
-                    if isinstance(vp_cached, dict):
-                        safe_pt = vp_cached.get("titlebar_focus") or vp_cached.get("hud_focus")
+                    safe_pt = vp_cached.get("hud_focus") if isinstance(vp_cached, dict) else None
                     if safe_pt is not None:
                         pyautogui.click(int(safe_pt[0]), int(safe_pt[1]))
                     time.sleep(0.12)
