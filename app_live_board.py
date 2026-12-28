@@ -198,7 +198,7 @@ LIVE_REFRESH_INTERVAL_SEC = 15.0
 BRIDGE_STALE_SEC = 120.0
 BRIDGE_CMD_TTL_SEC = 180.0
 APP_NAME = "Soni3Laws"
-APP_VERSION = "1.2.11"
+APP_VERSION = "1.2.12"
 REQUIRED_USERSCRIPT_MIN_VER = (5, 6)
 PRIORITY_WATCH_ROUNDS = 2
 MAX_CONSECUTIVE_ABORTED_ROUNDS = 3
@@ -7976,12 +7976,28 @@ class MapleCastLiveBoardApp:
                 except Exception:
                     pass
             return True
+        # Si ya conocemos en qué mapa estamos y es DISTINTO al destino, jamás saltar teleport por similitud visual del minimapa
+        if self.current_map_key:
+            return False
         if CV_VISION and vision_cv is not None and hasattr(self, "_map_brain"):
             try:
                 if target_key in self._map_brain.maps:
                     cur_feat = self._capture_minimap_features()
-                    ident = self._map_brain.identify(cur_feat, min_score=0.82) if cur_feat is not None else None
-                    if ident is not None and ident["key"] == target_key:
+                    ident = self._map_brain.identify(cur_feat, min_score=0.92) if cur_feat is not None else None
+                    if ident is not None and ident["key"] == target_key and ident.get("margin", 0.0) >= 0.12:
+                        rmem = getattr(self, "_route_memory", None)
+                        if getattr(self, "_verify_minimap_ocr_cache", True) and rmem is not None:
+                            mm_txt = self._read_minimap_map_name_fast()
+                            if mm_txt:
+                                with self._entries_lock:
+                                    known_lbls = [e.label for e in self.entries]
+                                verdict, _detail, _ok = rmem.verify_name(
+                                    mm_txt, display_name, map_base_key(display_name),
+                                    known_labels=known_lbls,
+                                    town_name=str(self.cfg.get("town_name") or ""),
+                                )
+                                if verdict != "match":
+                                    return False
                         self.current_map_key = target_key
                         self.current_map_label = display_name
                         self.update_memory_badge()
@@ -10512,7 +10528,15 @@ class MapleCastLiveBoardApp:
                         ):
                             is_real_mismatch = True
                         elif target_key in self._map_brain.maps and ident["score"] >= 0.86 and ident.get("margin", 0.0) >= 0.08:
-                            is_real_mismatch = True
+                            if saw_dark and ident["key"] == self.current_map_key and before_feat is not None:
+                                try:
+                                    _mm_s = float(vision_cv.compare_minimap_features_cv(before_feat, after_feat))
+                                except Exception:
+                                    _mm_s = 1.0
+                                if _mm_s >= 0.88:
+                                    is_real_mismatch = True
+                            else:
+                                is_real_mismatch = True
                     if is_real_mismatch:
                         self.log_event(
                             f"🗺️ Verificador de mapa: estás en '{ident['label']}' ({ident['score']:.2f}), "

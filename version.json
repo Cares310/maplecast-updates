@@ -1,7 +1,7 @@
 {
-  "version": "1.2.11",
+  "version": "1.2.12",
   "released_at": "2026-12-27",
-  "notes": "Soni3Laws v1.2.11: elimina bucle de re-pegado/reescritura tras teleport rápido (B2->B3), acepta 'Already in area' verificado, reintenta apertura de canales (|) tras animación de Frenzy/combate (Silent Ashlands 1) y mejora tiempos de asentamiento de Frenzy.",
+  "notes": "Soni3Laws v1.2.12: corrige salto indebido de teleport entre mapas parecidos de la misma región (ej. Geardock/Gob's Workshop 7 -> siguiente mapa) endureciendo _is_already_in_target_map y evita falsos mismatches post-teleport.",
   "files": [
     "app_live_board.py",
     "support_tools.py",
@@ -26,6 +26,6 @@
     "assets/town_buff_f6.png"
   ],
   "exe_file": "Soni3Laws.exe",
-  "exe_url": "https://github.com/Cares310/maplecast-updates/releases/download/v1.2.11/Soni3Laws.exe",
-  "exe_sha256": "1920823e98e273e51c1e9381ce6f648d9bf4d72b80b52adf3239bfb72af3299c"
+  "exe_url": "https://github.com/Cares310/maplecast-updates/releases/download/v1.2.12/Soni3Laws.exe",
+  "exe_sha256": "347f9bdecd97ad3f34f354f6d0e5d5e7979c4ae9e4bc444cbd54cad6587e97fb"
 }
