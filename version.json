@@ -1,7 +1,7 @@
 {
-  "version": "1.2.10",
+  "version": "1.2.11",
   "released_at": "2026-12-27",
-  "notes": "Soni3Laws v1.2.10: evita reabrir el panel de canales (|) tras cambiar de canal cuando Chrome Remote Desktop se salta el frame negro y el cambio ya cerró limpiamente (mantiene verificación estricta en FSR y alertas rojas).",
+  "notes": "Soni3Laws v1.2.11: elimina bucle de re-pegado/reescritura tras teleport rápido (B2->B3), acepta 'Already in area' verificado, reintenta apertura de canales (|) tras animación de Frenzy/combate (Silent Ashlands 1) y mejora tiempos de asentamiento de Frenzy.",
   "files": [
     "app_live_board.py",
     "support_tools.py",
@@ -26,6 +26,6 @@
     "assets/town_buff_f6.png"
   ],
   "exe_file": "Soni3Laws.exe",
-  "exe_url": "https://github.com/Cares310/maplecast-updates/releases/download/v1.2.10/Soni3Laws.exe",
-  "exe_sha256": "8b8eb790326beb0cda25556932ecb8bf4bbc692179acfb638f7618cd26414ee4"
+  "exe_url": "https://github.com/Cares310/maplecast-updates/releases/download/v1.2.11/Soni3Laws.exe",
+  "exe_sha256": "1920823e98e273e51c1e9381ce6f648d9bf4d72b80b52adf3239bfb72af3299c"
 }

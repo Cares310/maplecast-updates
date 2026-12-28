@@ -198,7 +198,7 @@ LIVE_REFRESH_INTERVAL_SEC = 15.0
 BRIDGE_STALE_SEC = 120.0
 BRIDGE_CMD_TTL_SEC = 180.0
 APP_NAME = "Soni3Laws"
-APP_VERSION = "1.2.10"
+APP_VERSION = "1.2.11"
 REQUIRED_USERSCRIPT_MIN_VER = (5, 6)
 PRIORITY_WATCH_ROUNDS = 2
 MAX_CONSECUTIVE_ABORTED_ROUNDS = 3
@@ -8974,7 +8974,7 @@ class MapleCastLiveBoardApp:
                             return (True, saw_dark) if return_saw_dark else True
                         time.sleep(0.07)
                 else:
-                    time.sleep(0.25)
+                    time.sleep(0.05)
                     while (time.time() - start_t) < max_wait and not self.stop_requested:
                         shot = sct.grab({"left": left, "top": top, "width": grab_w, "height": grab_h})
                         patch = Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX").resize((24, 16))
@@ -9903,6 +9903,7 @@ class MapleCastLiveBoardApp:
         chosen_result_text = ""
         chosen_result_rank = None
         used_direct_type = False
+        search_text_verified = False
         already_retry_done = False
         ai_sug_term_conf = 0.0
 
@@ -10081,6 +10082,8 @@ class MapleCastLiveBoardApp:
                 )
                 found = False
             else:
+                if pasted_txt:
+                    search_text_verified = True
                 self._consecutive_stale_clipboard = 0
 
         # Etapa 2: si no hubo resultado (o se detectó pegado viejo), volver a sincronizar portapapeles y reintentar Ctrl+V
@@ -10103,6 +10106,8 @@ class MapleCastLiveBoardApp:
                     stale_detected = True
                     found = False
                 else:
+                    if pasted_txt2:
+                        search_text_verified = True
                     self._consecutive_stale_clipboard = 0
 
         # Etapa 3: último recurso — escritura directa por teclado si ambos pegados fallaron o siguieron viejos
@@ -10212,6 +10217,7 @@ class MapleCastLiveBoardApp:
                             res_y = ocr_rows[p_idx][1]
                             chosen_result_text = p_txt
                             chosen_result_rank = p_idx
+                            search_text_verified = True
             pyautogui.moveTo(res_x, res_y, duration=0.09)
             time.sleep(0.10)
             if attempt == 1:
@@ -10255,7 +10261,8 @@ class MapleCastLiveBoardApp:
                             real_match = False
                     if real_match and mm_verdict != "match" and self.current_map_key and self.current_map_key not in (base_key, ""):
                         # Si la memoria indica otro mapa y OCR no confirmó coincidencia, sospechar pegado viejo
-                        if not used_direct_type:
+                        # (pero si ya verificamos que SEARCH/resultado coincide con el objetivo, confiar en MapleStory)
+                        if not used_direct_type and not search_text_verified:
                             real_match = False
                             mm_detail = f"memoria dice '{self.current_map_label or self.current_map_key}'"
 
@@ -10322,6 +10329,9 @@ class MapleCastLiveBoardApp:
                         )
                     if not self.stop_requested and CV_VISION and vision_cv is not None and feat_here is not None and target_key:
                         self._map_brain.learn(target_key, display_name, feat_here)
+                    if not self.stop_requested:
+                        self.current_map_key = base_key
+                        self.current_map_label = display_name
                     return not self.stop_requested
                 confirm_pos = self.check_teleport_confirm_on_screen()
                 if confirm_pos is not None:
@@ -10461,6 +10471,16 @@ class MapleCastLiveBoardApp:
                                 ocr_verdict = "match"
                                 ocr_detail = ai_d
                                 self.log_event(f"🤖 IA corrigió falso mismatch OCR: '{ai_d}' == '{display_name}'")
+                        if ocr_verdict == "mismatch" and saw_dark and other_key and other_key == self.current_map_key and before_feat is not None and after_feat is not None:
+                            try:
+                                mm_sim = float(vision_cv.compare_minimap_features_cv(before_feat, after_feat))
+                            except Exception:
+                                mm_sim = 1.0
+                            if mm_sim < 0.88:
+                                self.log_event(
+                                    f"🧭 Falso mismatch OCR ignorado tras transición real ({ocr_detail} vs '{display_name}', sim={mm_sim:.2f})."
+                                )
+                                ocr_verdict = "unknown"
                         if ocr_verdict == "mismatch":
                             self._last_teleport_error = f"Minimapa dice {ocr_detail}, buscabas '{display_name}'."
                             self.log_event(
@@ -11338,6 +11358,14 @@ class MapleCastLiveBoardApp:
                             return "DEAD"
                         if diag in ("RECOVERED_MAP", "RECOVERED_CONFIRM", "CLOSED_WORLD_MAP", "CLOSED_ESC_MENU", "CLEARED_POPUP") and cc_attempt < 3:
                             continue
+                        if diag == "GAMEPLAY" and cc_attempt < 3 and self._is_any_game_surface_visible():
+                            self.log_event(
+                                f"⏳ Panel CHANNEL CHANGE no abrió aún (posible animación de skill/combate, intento {cc_attempt}/3) -> reintentando..."
+                            )
+                            time.sleep(0.45)
+                            self._click_game_focus_safe(relock=True)
+                            time.sleep(0.08)
+                            continue
                         if not self._is_any_game_surface_visible():
                             time.sleep(1.5)
                             if not self._is_any_game_surface_visible():
@@ -11511,7 +11539,7 @@ class MapleCastLiveBoardApp:
         pydirectinput.keyDown(frenzy_k)
         time.sleep(0.09)
         pydirectinput.keyUp(frenzy_k)
-        time.sleep(0.32)
+        time.sleep(0.45)
         recast_done = False
         if do_frenzy_confirm and pre_cast_img1 is not None and not self.stop_requested and CV_VISION and vision_cv is not None:
             try:
@@ -11537,11 +11565,11 @@ class MapleCastLiveBoardApp:
                         )
                     else:
                         self.log_event(f"🔁 Mapa Sacred Power en Ch {t_ch:02d} -> recasteo preventivo de Frenzy...")
-                    time.sleep(0.32)
+                    time.sleep(0.45)
                     pydirectinput.keyDown(frenzy_k)
                     time.sleep(0.09)
                     pydirectinput.keyUp(frenzy_k)
-                    time.sleep(0.32)
+                    time.sleep(0.45)
                     recast_done = True
                     post_recast_img, _, _ = self._grab_full_screen_for_cv()
                     recast_diff = float(vision_cv.compute_gameplay_activity_diff_cv(post_cast_img, post_recast_img))
