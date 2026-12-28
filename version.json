@@ -1,7 +1,7 @@
 {
-  "version": "1.2.9",
+  "version": "1.2.10",
   "released_at": "2026-12-27",
-  "notes": "Soni3Laws v1.2.9: corrige sincronización de portapapeles y foco en Chrome Remote Desktop cambiando el clic seguro anti-NPC de la barra de título del SO a la barra HUD de HP dentro del cliente.",
+  "notes": "Soni3Laws v1.2.10: evita reabrir el panel de canales (|) tras cambiar de canal cuando Chrome Remote Desktop se salta el frame negro y el cambio ya cerró limpiamente (mantiene verificación estricta en FSR y alertas rojas).",
   "files": [
     "app_live_board.py",
     "support_tools.py",
@@ -26,6 +26,6 @@
     "assets/town_buff_f6.png"
   ],
   "exe_file": "Soni3Laws.exe",
-  "exe_url": "https://github.com/Cares310/maplecast-updates/releases/download/v1.2.9/Soni3Laws.exe",
-  "exe_sha256": "def85f931f3dbbdd6fca2fc82a599cd6dff6c02af8d407cceb7be8b2fc375b5a"
+  "exe_url": "https://github.com/Cares310/maplecast-updates/releases/download/v1.2.10/Soni3Laws.exe",
+  "exe_sha256": "8b8eb790326beb0cda25556932ecb8bf4bbc692179acfb638f7618cd26414ee4"
 }
