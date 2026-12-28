@@ -1,7 +1,7 @@
 {
-  "version": "1.2.12",
-  "released_at": "2026-12-27",
-  "notes": "Soni3Laws v1.2.12: corrige salto indebido de teleport entre mapas parecidos de la misma región (ej. Geardock/Gob's Workshop 7 -> siguiente mapa) endureciendo _is_already_in_target_map y evita falsos mismatches post-teleport.",
+  "version": "1.2.13",
+  "released_at": "2026-12-28",
+  "notes": "Soni3Laws v1.2.13: doble casteo garantizado de Frenzy (pulsa Espacio/frenzy_k siempre 2 veces en cada mapa/canal) conservando guardias de muerte/ciudad, cierre de menús/NPC, re-enfoque seguro y detección de fallo visual.",
   "files": [
     "app_live_board.py",
     "support_tools.py",
@@ -26,6 +26,6 @@
     "assets/town_buff_f6.png"
   ],
   "exe_file": "Soni3Laws.exe",
-  "exe_url": "https://github.com/Cares310/maplecast-updates/releases/download/v1.2.12/Soni3Laws.exe",
-  "exe_sha256": "347f9bdecd97ad3f34f354f6d0e5d5e7979c4ae9e4bc444cbd54cad6587e97fb"
+  "exe_url": "https://github.com/Cares310/maplecast-updates/releases/download/v1.2.13/Soni3Laws.exe",
+  "exe_sha256": "e64d0ba60bcd841bf908544681ef1c54a6cba3d1548fd11b995c2ae11965458a"
 }

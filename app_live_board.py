@@ -198,7 +198,7 @@ LIVE_REFRESH_INTERVAL_SEC = 15.0
 BRIDGE_STALE_SEC = 120.0
 BRIDGE_CMD_TTL_SEC = 180.0
 APP_NAME = "Soni3Laws"
-APP_VERSION = "1.2.12"
+APP_VERSION = "1.2.13"
 REQUIRED_USERSCRIPT_MIN_VER = (5, 6)
 PRIORITY_WATCH_ROUNDS = 2
 MAX_CONSECUTIVE_ABORTED_ROUNDS = 3
@@ -11564,52 +11564,73 @@ class MapleCastLiveBoardApp:
         time.sleep(0.09)
         pydirectinput.keyUp(frenzy_k)
         time.sleep(0.45)
+
+        if self.stop_requested:
+            return False
+        if _revived_or_in_town() or self.revive_if_dead():
+            return "DEAD"
+
         recast_done = False
-        if do_frenzy_confirm and pre_cast_img1 is not None and not self.stop_requested and CV_VISION and vision_cv is not None:
+        post_cast_img = None
+        cast_diff = None
+        if do_frenzy_confirm and pre_cast_img1 is not None and CV_VISION and vision_cv is not None:
             try:
                 post_cast_img, _, _ = self._grab_full_screen_for_cv()
                 cast_diff = float(vision_cv.compute_gameplay_activity_diff_cv(pre_cast_img1, post_cast_img))
                 no_activity = (cast_diff < 1.2)
                 ambiguous_noisy = (ambient_diff >= 1.0 and cast_diff <= max(1.2, ambient_diff * 1.28))
-                if no_activity or ambiguous_noisy or sacred_warn:
-                    if _revived_or_in_town() or self.revive_if_dead():
-                        return "DEAD"
-                    esc_closed = self.dismiss_escape_menu_if_open(context="frenzy_confirm")
-                    npc_closed = self.dismiss_npc_dialog_if_open(context="frenzy_confirm")
-                    if no_activity:
-                        self._click_game_focus_safe(relock=False)
-                        time.sleep(0.10)
-                    if esc_closed or npc_closed:
-                        self.log_event(f"🔁 Diálogo/Menú cerrado tras {frenzy_lbl} en Ch {t_ch:02d} -> recasteando Frenzy...")
-                    elif no_activity:
-                        self.log_event(f"🔁 Sin animación tras {frenzy_lbl} en Ch {t_ch:02d} (diff={cast_diff:.2f}) -> recasteando Frenzy...")
-                    elif ambiguous_noisy:
-                        self.log_event(
-                            f"🔁 Actividad ambiental alta en Ch {t_ch:02d} (amb={ambient_diff:.2f}, cast={cast_diff:.2f}) -> recasteando Frenzy..."
-                        )
-                    else:
-                        self.log_event(f"🔁 Mapa Sacred Power en Ch {t_ch:02d} -> recasteo preventivo de Frenzy...")
-                    time.sleep(0.45)
-                    pydirectinput.keyDown(frenzy_k)
-                    time.sleep(0.09)
-                    pydirectinput.keyUp(frenzy_k)
-                    time.sleep(0.45)
+                esc_closed = self.dismiss_escape_menu_if_open(context="frenzy_confirm")
+                npc_closed = self.dismiss_npc_dialog_if_open(context="frenzy_confirm")
+                if no_activity:
+                    self._click_game_focus_safe(relock=False)
+                    time.sleep(0.10)
+                if esc_closed or npc_closed:
                     recast_done = True
-                    post_recast_img, _, _ = self._grab_full_screen_for_cv()
-                    recast_diff = float(vision_cv.compute_gameplay_activity_diff_cv(post_cast_img, post_recast_img))
-                    if cast_diff < 0.8 and recast_diff < 0.8:
-                        if getattr(self, "_metrics", None) is not None:
-                            self._metrics.record_frenzy(recast=recast_done)
-                            self._metrics.record_channel(
-                                self.current_map_key, self.current_map_label, False, time.time() - ch_t0, channel=t_ch
-                            )
-                        self._last_channel_error = (
-                            f"Frenzy sin respuesta visual tras recasteo en '{self.current_map_label}' (CH. {t_ch:02d})."
+                    self.log_event(f"🔁 Diálogo/Menú cerrado tras {frenzy_lbl} en Ch {t_ch:02d} -> recasteando Frenzy...")
+                elif no_activity:
+                    recast_done = True
+                    self.log_event(f"🔁 Sin animación tras {frenzy_lbl} en Ch {t_ch:02d} (diff={cast_diff:.2f}) -> recasteando Frenzy...")
+                elif ambiguous_noisy:
+                    recast_done = True
+                    self.log_event(
+                        f"🔁 Actividad ambiental alta en Ch {t_ch:02d} (amb={ambient_diff:.2f}, cast={cast_diff:.2f}) -> recasteando Frenzy..."
+                    )
+                elif sacred_warn:
+                    recast_done = True
+                    self.log_event(f"🔁 Mapa Sacred Power en Ch {t_ch:02d} -> recasteo preventivo de Frenzy...")
+            except Exception:
+                pass
+        else:
+            self.dismiss_escape_menu_if_open(context="frenzy_confirm")
+            self.dismiss_npc_dialog_if_open(context="frenzy_confirm")
+
+        if self.stop_requested:
+            return False
+
+        # Doble casteo garantizado: SIEMPRE pulsar Espacio/Frenzy una 2.ª vez en cada mapa/canal
+        time.sleep(0.40)
+        pydirectinput.keyDown(frenzy_k)
+        time.sleep(0.09)
+        pydirectinput.keyUp(frenzy_k)
+        time.sleep(0.45)
+
+        if do_frenzy_confirm and post_cast_img is not None and cast_diff is not None and not self.stop_requested and CV_VISION and vision_cv is not None:
+            try:
+                post_recast_img, _, _ = self._grab_full_screen_for_cv()
+                recast_diff = float(vision_cv.compute_gameplay_activity_diff_cv(post_cast_img, post_recast_img))
+                if cast_diff < 0.8 and recast_diff < 0.8:
+                    if getattr(self, "_metrics", None) is not None:
+                        self._metrics.record_frenzy(recast=True)
+                        self._metrics.record_channel(
+                            self.current_map_key, self.current_map_label, False, time.time() - ch_t0, channel=t_ch
                         )
-                        self.log_event(
-                            f"⚠️ Frenzy sin respuesta visual tras recasteo en '{self.current_map_label}' (Ch {t_ch:02d}) -> marcando canal con error para reintento."
-                        )
-                        return False
+                    self._last_channel_error = (
+                        f"Frenzy sin respuesta visual tras doble casteo en '{self.current_map_label}' (CH. {t_ch:02d})."
+                    )
+                    self.log_event(
+                        f"⚠️ Frenzy sin respuesta visual tras doble casteo en '{self.current_map_label}' (Ch {t_ch:02d}) -> marcando canal con error para reintento."
+                    )
+                    return False
             except Exception:
                 pass
         if getattr(self, "_metrics", None) is not None:
