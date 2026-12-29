@@ -9,8 +9,13 @@
 // @match        https://inaribot.io/*
 // @match        http://inaribot.io/*
 // @grant        GM_xmlhttpRequest
+// @grant        GM_getValue
+// @grant        GM_setValue
 // @connect      127.0.0.1
 // @connect      localhost
+// @connect      identitytoolkit.googleapis.com
+// @connect      securetoken.googleapis.com
+// @connect      firestore.googleapis.com
 // @run-at       document-idle
 // ==/UserScript==
 
@@ -21,7 +26,9 @@
     const COMMANDS_URL = "http://127.0.0.1:8766/api/live-board/commands";
     const COMMAND_ACK_URL = "http://127.0.0.1:8766/api/live-board/command-ack";
     const LEGACY_SYNC_URL = "http://127.0.0.1:8765/api/sync";
-    const HUB_INARI_URL = "http://127.0.0.1:8770/api/inari/ingest";
+    const FB_PROJECT_ID = "carlos-binance-bot";
+    const FB_API_KEY = "AIzaSyBTeZ5VuXSVYIDwClaRWRug1GhSAW57AEM";
+    const FB_FS_BASE = `https://firestore.googleapis.com/v1/projects/${FB_PROJECT_ID}/databases/(default)/documents`;
 
     function isAdminPage() {
         try {
@@ -1088,34 +1095,123 @@
         debounceTimer = setTimeout(() => sendSync(false), 250);
     }
 
-    function startAdminTelemetryBridge() {
-        let lastAdminSig = "";
-        let lastAdminSentAt = 0;
+    function startAdminCloudHubBridge() {
+        let fbToken = "";
+        let fbRefresh = "";
+        let fbExp = 0;
+        let lastSig = "";
+        let lastSentAt = 0;
 
-        function postAdmin(payload) {
-            postJson(
-                HUB_INARI_URL,
-                JSON.stringify(payload),
-                function() {
-                    showBadge("🟢 Soni3Laws Hub conectado (Inari Admin)", "#69F0AE");
-                },
-                function() {
-                    showBadge("🟡 Soni3Laws Hub apagado (abre iniciar_telemetry_hub.bat)", "#FFD54F");
-                }
-            );
+        function toFsVal(v) {
+            if (v === null || v === undefined) return { nullValue: null };
+            if (typeof v === "boolean") return { booleanValue: v };
+            if (typeof v === "number") return Number.isInteger(v) ? { integerValue: String(v) } : { doubleValue: isFinite(v) ? v : 0 };
+            if (typeof v === "string") return { stringValue: v.slice(0, 2000) };
+            if (Array.isArray(v)) return { arrayValue: { values: v.slice(0, 60).map(toFsVal) } };
+            if (typeof v === "object") {
+                const fields = {};
+                Object.keys(v).slice(0, 40).forEach(k => { fields[String(k)] = toFsVal(v[k]); });
+                return { mapValue: { fields } };
+            }
+            return { stringValue: String(v) };
+        }
+        function toFsFields(obj) {
+            const fields = {};
+            Object.keys(obj).forEach(k => { fields[String(k)] = toFsVal(obj[k]); });
+            return fields;
         }
 
-        function detectAdminSection() {
+        function getCreds() {
+            return {
+                email: (typeof GM_getValue === "function" ? GM_getValue("s3l_fb_email", "") : "") || "",
+                password: (typeof GM_getValue === "function" ? GM_getValue("s3l_fb_pass", "") : "") || "",
+            };
+        }
+
+        function showAdminBadge(msg, color, clickable) {
+            showBadge(msg, color);
+            const b = document.getElementById("maplecast-live-badge");
+            if (b && clickable) {
+                b.style.pointerEvents = "auto";
+                b.style.cursor = "pointer";
+                b.onclick = () => {
+                    const cur = getCreds();
+                    const em = window.prompt("Soni3Laws Cloud Hub — Email Firebase:", cur.email || "");
+                    if (!em) return;
+                    const pw = window.prompt("Soni3Laws Cloud Hub — Contraseña Firebase:", cur.password || "");
+                    if (!pw) return;
+                    if (typeof GM_setValue === "function") {
+                        GM_setValue("s3l_fb_email", em.trim());
+                        GM_setValue("s3l_fb_pass", pw);
+                    }
+                    fbToken = ""; fbRefresh = ""; fbExp = 0;
+                    scrapeAndPush(true);
+                };
+            }
+        }
+
+        function ensureFbToken(cb) {
+            const now = Date.now() / 1000;
+            if (fbToken && now < fbExp - 180) { cb(fbToken); return; }
+            const creds = getCreds();
+            if (!creds.email || !creds.password) {
+                showAdminBadge("⚙️ Clic aquí para configurar Cloud Hub", "#FFD54F", true);
+                return;
+            }
+            const url = fbRefresh
+                ? `https://securetoken.googleapis.com/v1/token?key=${FB_API_KEY}`
+                : `https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=${FB_API_KEY}`;
+            const isRef = Boolean(fbRefresh);
+            GM_xmlhttpRequest({
+                method: "POST",
+                url,
+                headers: { "Content-Type": isRef ? "application/x-www-form-urlencoded" : "application/json" },
+                data: isRef
+                    ? `grant_type=refresh_token&refresh_token=${encodeURIComponent(fbRefresh)}`
+                    : JSON.stringify({ email: creds.email, password: creds.password, returnSecureToken: true }),
+                onload: res => {
+                    try {
+                        const j = JSON.parse(res.responseText || "{}");
+                        const tok = isRef ? j.id_token : j.idToken;
+                        const rt = isRef ? (j.refresh_token || fbRefresh) : j.refreshToken;
+                        const exp = parseInt((isRef ? j.expires_in : j.expiresIn) || "3600", 10);
+                        if (res.status === 200 && tok) {
+                            fbToken = tok; fbRefresh = rt || ""; fbExp = Date.now() / 1000 + exp;
+                            cb(fbToken);
+                        } else {
+                            fbRefresh = "";
+                            showAdminBadge("⚠️ Error login Cloud Hub (clic p/editar)", "#F87171", true);
+                        }
+                    } catch (_e) {
+                        showAdminBadge("⚠️ Error auth Cloud Hub", "#F87171", true);
+                    }
+                },
+                onerror: () => showAdminBadge("⚠️ Sin conexión Firebase", "#F87171", true),
+            });
+        }
+
+        function fsPatch(col, docId, data, onOk) {
+            ensureFbToken(tok => {
+                GM_xmlhttpRequest({
+                    method: "PATCH",
+                    url: `${FB_FS_BASE}/${col}/${encodeURIComponent(docId)}`,
+                    headers: { "Content-Type": "application/json", "Authorization": `Bearer ${tok}` },
+                    data: JSON.stringify({ fields: toFsFields(data) }),
+                    onload: r => { if (r.status >= 200 && r.status < 300 && onOk) onOk(); },
+                    onerror: () => {},
+                });
+            });
+        }
+
+        function detectSection() {
             const active = document.querySelector("nav a.active, aside a.active, [aria-current='page'], button.active");
-            const txt = (active && active.textContent ? active.textContent : "").trim();
-            if (txt) return txt.slice(0, 48);
+            const t = (active && active.textContent ? active.textContent : "").trim();
+            if (t) return t.slice(0, 48);
             const h = document.querySelector("main h1, main h2, h1, h2");
             return (h && h.textContent ? h.textContent.trim().slice(0, 48) : "admin");
         }
-
-        function detectActiveWorkerFilter() {
-            const btns = Array.from(document.querySelectorAll("button, [role='tab']"));
-            for (const b of btns) {
+        function detectWorker() {
+            for (const b of document.querySelectorAll("button, [role='tab']")) {
                 const t = (b.textContent || "").trim();
                 if ((t === "Inti" || t === "Salus") && (b.getAttribute("aria-pressed") === "true" || /active|selected|bg-indigo|border-indigo/i.test(String(b.className || "")))) {
                     return t;
@@ -1123,89 +1219,138 @@
             }
             return "";
         }
+        function makeId(prefix, str) {
+            let h = 2166136261;
+            for (let i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 16777619); }
+            return `${prefix}_${(h >>> 0).toString(16)}`;
+        }
+        function classifyShiftLocal(tsSec) {
+            const d = new Date(tsSec * 1000), m = d.getHours() * 60 + d.getMinutes();
+            if (m >= 360 && m < 720) return "Morning";
+            if (m >= 720 && m < 960) return "Afternoon";
+            if (m >= 960 && m < 1410) return "Evening";
+            if (m >= 1410 || m < 150) return "Late night";
+            return "Overnight";
+        }
 
-        function scrapeAdminDom() {
-            const page = detectAdminSection();
-            const worker = detectActiveWorkerFilter();
+        function pushMistakesFromRecords(list, workerFallback) {
+            const nowSec = Date.now() / 1000;
+            list.slice(0, 60).forEach(rec => {
+                const ts = Number(rec.ts || nowSec);
+                const w = String(rec.worker || workerFallback || "").slice(0, 48);
+                const ml = String(rec.map_label || "").slice(0, 80);
+                const mk = ml.toLowerCase().replace(/[^a-z0-9]/g, "");
+                const ch = String(rec.channel || "").slice(0, 16);
+                const kind = String(rec.kind || "retap").slice(0, 32);
+                const detail = String(rec.detail || "").slice(0, 280);
+                const docId = rec.id ? `inari_${String(rec.id).replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 90)}` : makeId(kind, `${w}|${Math.floor(ts/60)}|${mk}|${ch}|${detail.slice(0,60)}`);
+                fsPatch("s3l_inari_mistakes", docId, {
+                    ts, worker: w, kind, shift: classifyShiftLocal(ts),
+                    map_key: mk, map_label: ml, channel: ch,
+                    customer: String(rec.customer || "").slice(0, 64),
+                    detail,
+                });
+            });
+        }
+
+        function scrapeAndPush(force) {
+            const page = detectSection();
+            const worker = detectWorker();
             const afk_cards = {};
-            const cardEls = Array.from(document.querySelectorAll("div")).filter(el => {
+            document.querySelectorAll("div").forEach(el => {
                 const kids = el.children;
-                if (!kids || kids.length < 2 || kids.length > 3) return false;
+                if (!kids || kids.length < 2 || kids.length > 3) return;
                 const t0 = (kids[0].textContent || "").trim();
                 const t1 = (kids[1].textContent || "").trim();
-                return /^(AFK today|24h AFK|AFK sessions|Retaps today|24h retaps)$/i.test(t0) && t1.length > 0 && t1.length <= 24;
+                if (/^(AFK today|24h AFK|AFK sessions|Retaps today|24h retaps)$/i.test(t0) && t1 && t1.length <= 24) {
+                    afk_cards[t0] = t1;
+                }
             });
-            for (const c of cardEls) {
-                const k = (c.children[0].textContent || "").trim();
-                const v = (c.children[1].textContent || "").trim();
-                afk_cards[k] = v;
-            }
 
-            const shift_rows = [];
-            const table_rows = [];
-            const tables = Array.from(document.querySelectorAll("table"));
-            for (const tbl of tables) {
-                const headers = Array.from(tbl.querySelectorAll("thead th, tr:first-child th")).map(th => (th.textContent || "").replace(/\s+/g, " ").trim());
-                const trs = Array.from(tbl.querySelectorAll("tbody tr")).slice(0, 120);
-                for (const tr of trs) {
+            const parsedRows = [];
+            document.querySelectorAll("table").forEach(tbl => {
+                const headers = Array.from(tbl.querySelectorAll("thead th, tr:first-child th")).map(th => (th.textContent || "").trim().toLowerCase());
+                Array.from(tbl.querySelectorAll("tbody tr")).slice(0, 80).forEach(tr => {
                     const cells = Array.from(tr.querySelectorAll("td")).map(td => (td.textContent || "").replace(/\s+/g, " ").trim());
-                    if (!cells.length) continue;
-                    const firstLow = (cells[0] || "").toLowerCase();
-                    if (/^(morning|afternoon|evening|late night|overnight)\b/.test(firstLow)) {
-                        shift_rows.push({ headers, cells });
-                    } else {
-                        table_rows.push({ headers, cells });
-                    }
+                    if (!cells.length) return;
+                    const joined = cells.join(" | ");
+                    if (!/(retap|recast|mistake|cashier|missed|error|fail|report|ch\.?\s*\d)/i.test(joined)) return;
+                    const mapIdx = headers.findIndex(h => /(map|area|location)/.test(h));
+                    const chIdx = headers.findIndex(h => /ch/.test(h));
+                    const wIdx = headers.findIndex(h => /(worker|caster)/.test(h));
+                    const cIdx = headers.findIndex(h => /(customer|client|user|ign)/.test(h));
+                    const chMatch = (chIdx >= 0 ? cells[chIdx] : joined).match(/(?:ch\.?\s*)?(\d{1,2})\b/i);
+                    const jl = joined.toLowerCase();
+                    parsedRows.push({
+                        ts: Date.now() / 1000,
+                        worker: (wIdx >= 0 ? cells[wIdx] : "") || worker,
+                        map_label: mapIdx >= 0 ? cells[mapIdx] : "",
+                        channel: chMatch && Number(chMatch[1]) >= 1 && Number(chMatch[1]) <= 31 ? chMatch[1] : "",
+                        customer: cIdx >= 0 ? cells[cIdx] : "",
+                        kind: /cashier|missed/.test(jl) ? "cashier_mark" : (/report/.test(page.toLowerCase()) ? "report" : (/audit/.test(page.toLowerCase()) ? "audit" : "retap")),
+                        detail: joined,
+                    });
+                });
+            });
+
+            const sig = JSON.stringify({ page, worker, afk_cards, n: parsedRows.length, h: parsedRows.slice(0, 5).map(r => r.detail) });
+            const now = Date.now();
+            if (!force && sig === lastSig && (now - lastSentAt) < 25000) return;
+            lastSig = sig; lastSentAt = now;
+            const snapId = `snap_${page.toLowerCase().replace(/[^a-z0-9]/g, "_") || "admin"}_${worker.toLowerCase() || "all"}`;
+            fsPatch("s3l_inari_snapshots", snapId, {
+                ts: Date.now() / 1000, page, worker, afk_cards,
+                endpoint: String(window.location.pathname || "/admin").slice(0, 120),
+            }, () => {
+                showAdminBadge(`🟢 Cloud Hub en vivo (${page})`, "#69F0AE", true);
+            });
+            if (parsedRows.length) pushMistakesFromRecords(parsedRows, worker);
+        }
+
+        function isInterestingUrl(u) {
+            return /(admin|worker|afk|retap|recast|mistake|shift|audit|report|session)/i.test(String(u || "")) && !/googleapis\.com|127\.0\.0\.1|localhost/i.test(String(u || ""));
+        }
+        function walkJson(data, workerFb, out, depth) {
+            if (!data || depth > 5 || out.length >= 60) return;
+            if (Array.isArray(data)) { data.forEach(x => walkJson(x, workerFb, out, depth + 1)); return; }
+            if (typeof data !== "object") return;
+            const blob = (Object.keys(data).join(" ") + " " + Object.values(data).filter(v => typeof v === "string").join(" ")).toLowerCase();
+            if (/(retap|recast|mistake|cashier|missed|complain|report|audit)/.test(blob)) {
+                const ml = String(data.map_name || data.mapName || data.map || data.area || "").trim();
+                const chRaw = String(data.channel || data.ch || data.channel_num || "");
+                const cm = chRaw.match(/(\d{1,2})/);
+                const tsRaw = data.ts || data.timestamp || data.created_at || data.createdAt || data.time;
+                let ts = Date.now() / 1000;
+                if (typeof tsRaw === "number") ts = tsRaw > 1e12 ? tsRaw / 1000 : tsRaw;
+                else if (typeof tsRaw === "string" && !isNaN(Date.parse(tsRaw))) ts = Date.parse(tsRaw) / 1000;
+                const detail = String(data.detail || data.reason || data.message || data.note || data.action || "").trim();
+                if (ml || detail || data.id) {
+                    out.push({
+                        id: data.id, ts,
+                        worker: data.worker || data.worker_name || data.workerName || workerFb,
+                        map_label: ml, channel: cm ? cm[1] : "",
+                        customer: data.customer || data.user || data.username || data.ign || "",
+                        kind: /cashier|missed/.test(blob) ? "cashier_mark" : (/report/.test(blob) ? "report" : (/audit/.test(blob) ? "audit" : "retap")),
+                        detail,
+                    });
+                    return;
                 }
             }
-
-            const payload = {
-                page,
-                worker,
-                endpoint: window.location.href,
-                source: "inaribot_admin_dom_v5.9",
-                afk_cards,
-                shift_rows,
-                table_rows,
-                ts: Date.now() / 1000,
-            };
-            const sig = JSON.stringify({ page, worker, afk_cards, sr: shift_rows.length, tr: table_rows.slice(0, 20) });
-            const now = Date.now();
-            if (sig !== lastAdminSig || (now - lastAdminSentAt) >= 20000) {
-                lastAdminSig = sig;
-                lastAdminSentAt = now;
-                postAdmin(payload);
-            }
+            Object.values(data).forEach(v => { if (v && typeof v === "object") walkJson(v, workerFb, out, depth + 1); });
         }
 
-        function isInterestingAdminUrl(url) {
-            const u = String(url || "").toLowerCase();
-            return /(admin|worker|afk|retap|recast|mistake|shift|audit|report|session|log|stat)/.test(u) && !/127\.0\.0\.1|localhost/.test(u);
-        }
-
-        // Interceptación pasiva de solo lectura sobre fetch()
         try {
             const origFetch = window.fetch;
             if (typeof origFetch === "function") {
                 window.fetch = function() {
-                    const args = arguments;
-                    const reqUrl = typeof args[0] === "string" ? args[0] : (args[0] && args[0].url ? args[0].url : "");
-                    return origFetch.apply(this, args).then(resp => {
+                    const reqUrl = typeof arguments[0] === "string" ? arguments[0] : (arguments[0]?.url || "");
+                    return origFetch.apply(this, arguments).then(resp => {
                         try {
-                            if (resp && resp.ok && isInterestingAdminUrl(reqUrl)) {
-                                const ct = String(resp.headers.get("content-type") || "");
-                                if (ct.includes("application/json")) {
-                                    resp.clone().json().then(data => {
-                                        postAdmin({
-                                            page: detectAdminSection(),
-                                            worker: detectActiveWorkerFilter(),
-                                            endpoint: reqUrl,
-                                            source: "inaribot_admin_fetch_v5.9",
-                                            raw_json: data,
-                                            ts: Date.now() / 1000,
-                                        });
-                                    }).catch(() => {});
-                                }
+                            if (resp && resp.ok && isInterestingUrl(reqUrl) && String(resp.headers.get("content-type") || "").includes("json")) {
+                                resp.clone().json().then(d => {
+                                    const out = []; walkJson(d, detectWorker(), out, 0);
+                                    if (out.length) pushMistakesFromRecords(out, detectWorker());
+                                }).catch(() => {});
                             }
                         } catch (_e) {}
                         return resp;
@@ -1214,44 +1359,14 @@
             }
         } catch (_e) {}
 
-        // Interceptación pasiva de solo lectura sobre XMLHttpRequest
-        try {
-            const origOpen = XMLHttpRequest.prototype.open;
-            const origSend = XMLHttpRequest.prototype.send;
-            XMLHttpRequest.prototype.open = function(method, url) {
-                this.__s3lUrl = url;
-                return origOpen.apply(this, arguments);
-            };
-            XMLHttpRequest.prototype.send = function() {
-                this.addEventListener("load", () => {
-                    try {
-                        if (this.status >= 200 && this.status < 300 && isInterestingAdminUrl(this.__s3lUrl)) {
-                            const ct = String(this.getResponseHeader("content-type") || "");
-                            if (ct.includes("application/json") && this.responseText) {
-                                const data = JSON.parse(this.responseText);
-                                postAdmin({
-                                    page: detectAdminSection(),
-                                    worker: detectActiveWorkerFilter(),
-                                    endpoint: String(this.__s3lUrl || ""),
-                                    source: "inaribot_admin_xhr_v5.9",
-                                    raw_json: data,
-                                    ts: Date.now() / 1000,
-                                });
-                            }
-                        }
-                    } catch (_e) {}
-                });
-                return origSend.apply(this, arguments);
-            };
-        } catch (_e) {}
-
-        setTimeout(scrapeAdminDom, 1500);
-        setInterval(scrapeAdminDom, 8000);
-        console.log("[Soni3Laws Live Bridge v5.9] Modo Admin activo -> 127.0.0.1:8770/api/inari/ingest");
+        showAdminBadge("🟡 Cloud Hub iniciando (clic p/config)", "#FFD54F", true);
+        setTimeout(() => scrapeAndPush(true), 2000);
+        setInterval(() => scrapeAndPush(false), 15000);
+        console.log("[Soni3Laws Live Bridge v5.9] Modo Admin Firebase activo ->", FB_PROJECT_ID);
     }
 
     if (isAdminPage()) {
-        startAdminTelemetryBridge();
+        startAdminCloudHubBridge();
     } else {
         const observer = new MutationObserver(() => {
             scheduleSync();

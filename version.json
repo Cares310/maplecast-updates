@@ -1,7 +1,7 @@
 {
-  "version": "1.2.18",
+  "version": "1.2.19",
   "released_at": "2026-12-29",
-  "notes": "Soni3Laws v1.2.18: agrega cliente remoto de Telemetry Hub (con cola offline y capturas automáticas de error en Ajustes -> Telemetry Hub) y actualiza el script Tampermonkey a v5.9 con soporte en vivo para inaribot.io/admin.",
+  "notes": "Soni3Laws v1.2.19: integra Firebase Cloud Hub 24/7 (https://soni3laws-hub-maxiv.web.app) sin instalaciones extra ni túneles en CocoaPC, con cola offline y capturas comprimidas de error; actualiza Tampermonkey a v5.9 sincronizado a carlos-binance-bot.",
   "files": [
     "app_live_board.py",
     "support_tools.py",
@@ -13,7 +13,7 @@
     "license_manager.py",
     "ai_supervisor.py",
     "voice_agent.py",
-    "telemetry_client.py",
+    "firebase_telemetry.py",
     "inaribot_sync.user.js",
     "metrics_tracker.py",
     "discord_bridge.py",
@@ -27,6 +27,6 @@
     "assets/town_buff_f6.png"
   ],
   "exe_file": "Soni3Laws.exe",
-  "exe_url": "https://github.com/Cares310/maplecast-updates/releases/download/v1.2.18/Soni3Laws.exe",
-  "exe_sha256": "f98db980a05bb8a251559d5d17233f4b6a927e8baca8ca32dbf03861f6e95656"
+  "exe_url": "https://github.com/Cares310/maplecast-updates/releases/download/v1.2.19/Soni3Laws.exe",
+  "exe_sha256": "208ec14c6a4477a7530234d304bf6d19646c517f32a1d104ecad744c7d30d6c8"
 }

@@ -265,7 +265,6 @@ class SessionMetricsTracker:
                 "duration_sec": dur,
                 "ok": not is_aborted,
                 "resolved": not is_aborted,
-                "meta": {"maps": max(0, int(maps_visited or 0)), "channels": max(0, int(channels_cast or 0)), "errors": err_n, "recovered": rec_n, "aborted": is_aborted},
             }
         self._emit_telemetry(round_ev)
 
@@ -575,7 +574,7 @@ class SessionMetricsTracker:
                 "map_key": ev["map_key"],
                 "map_label": ev["map_label"],
                 "channel": ev["channel"],
-                "ok": False if ev["kind"] not in ("map_recovered",) else True,
+                "ok": True if ev["kind"] == "map_recovered" else False,
                 "resolved": ev["resolved"],
                 "ts": ev["ts"],
             })

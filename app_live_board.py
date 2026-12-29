@@ -110,11 +110,11 @@ except Exception:
     VOICE_AGENT_OK = False
 
 try:
-    import telemetry_client
-    TELEMETRY_CLIENT_OK = True
+    import firebase_telemetry
+    FIREBASE_TELEMETRY_OK = True
 except Exception:
-    telemetry_client = None
-    TELEMETRY_CLIENT_OK = False
+    firebase_telemetry = None
+    FIREBASE_TELEMETRY_OK = False
 
 try:
     from map_memory import MapRouteMemory, map_base_key, strip_burning
@@ -205,7 +205,7 @@ LIVE_REFRESH_INTERVAL_SEC = 15.0
 BRIDGE_STALE_SEC = 120.0
 BRIDGE_CMD_TTL_SEC = 180.0
 APP_NAME = "Soni3Laws"
-APP_VERSION = "1.2.18"
+APP_VERSION = "1.2.19"
 REQUIRED_USERSCRIPT_MIN_VER = (5, 6)
 PRIORITY_WATCH_ROUNDS = 2
 MAX_CONSECUTIVE_ABORTED_ROUNDS = 3
@@ -1812,21 +1812,21 @@ class MapleCastLiveBoardApp:
         self._worker_sos_text = ""
         self._worker_complaints_text = ""
         self._metrics = SessionMetricsTracker(history_path=METRICS_HISTORY_PATH) if SessionMetricsTracker is not None else None
-        self._telemetry = None
-        if TELEMETRY_CLIENT_OK and telemetry_client is not None:
+        self._cloud_hub = None
+        if FIREBASE_TELEMETRY_OK and firebase_telemetry is not None:
             try:
                 _pc_id = license_manager.get_machine_hwid() if license_manager is not None else socket.gethostname()
             except Exception:
                 _pc_id = socket.gethostname()
-            self._telemetry = telemetry_client.TelemetryClient(
-                outbox_path=os.path.join(DATA_DIR, "telemetry_outbox.jsonl"),
+            self._cloud_hub = firebase_telemetry.FirebaseTelemetryClient(
+                outbox_path=os.path.join(DATA_DIR, "firebase_outbox.jsonl"),
                 pc_id=_pc_id,
                 pc_name=socket.gethostname(),
                 app_version=APP_VERSION,
-                get_state_fn=self._get_telemetry_pc_state,
+                get_state_fn=self._get_cloud_hub_pc_state,
             )
             if self._metrics is not None:
-                self._metrics.set_telemetry_sink(lambda p: self._telemetry.enqueue_event(p))
+                self._metrics.set_telemetry_sink(lambda p: self._cloud_hub.enqueue_event(p))
         self._last_fsr_pill_text = "FSR: --"
         self._last_fsr_pill_fg = "#94A0B2"
         self._guardian_last_check_ts = 0.0
@@ -2055,15 +2055,15 @@ class MapleCastLiveBoardApp:
         self._telegram_chat_id_cache = ""
         self.telegram_chat_id_var.trace_add("write", lambda *_: setattr(self, "_telegram_chat_id_cache", (self.telegram_chat_id_var.get() or "").strip()))
         self.voice_alerts_telegram_var = tk.BooleanVar(value=True)
-        self.telemetry_hub_enabled_var = tk.BooleanVar(value=False)
-        self._telemetry_hub_enabled_cache = False
-        self.telemetry_hub_enabled_var.trace_add("write", lambda *_: setattr(self, "_telemetry_hub_enabled_cache", bool(self.telemetry_hub_enabled_var.get())))
-        self.telemetry_hub_url_var = tk.StringVar(value="")
-        self._telemetry_hub_url_cache = ""
-        self.telemetry_hub_url_var.trace_add("write", lambda *_: setattr(self, "_telemetry_hub_url_cache", (self.telemetry_hub_url_var.get() or "").strip()))
-        self.telemetry_hub_token_var = tk.StringVar(value="")
-        self._telemetry_hub_token_cache = ""
-        self.telemetry_hub_token_var.trace_add("write", lambda *_: setattr(self, "_telemetry_hub_token_cache", (self.telemetry_hub_token_var.get() or "").strip()))
+        self.cloud_hub_enabled_var = tk.BooleanVar(value=False)
+        self._cloud_hub_enabled_cache = False
+        self.cloud_hub_enabled_var.trace_add("write", lambda *_: setattr(self, "_cloud_hub_enabled_cache", bool(self.cloud_hub_enabled_var.get())))
+        self.cloud_hub_email_var = tk.StringVar(value="")
+        self._cloud_hub_email_cache = ""
+        self.cloud_hub_email_var.trace_add("write", lambda *_: setattr(self, "_cloud_hub_email_cache", (self.cloud_hub_email_var.get() or "").strip()))
+        self.cloud_hub_password_var = tk.StringVar(value="")
+        self._cloud_hub_password_cache = ""
+        self.cloud_hub_password_var.trace_add("write", lambda *_: setattr(self, "_cloud_hub_password_cache", self.cloud_hub_password_var.get() or ""))
         self._voice_alerts_telegram_cache = True
         self.voice_alerts_telegram_var.trace_add("write", lambda *_: setattr(self, "_voice_alerts_telegram_cache", bool(self.voice_alerts_telegram_var.get())))
         self.voice_alerts_discord_var = tk.BooleanVar(value=True)
@@ -2113,7 +2113,7 @@ class MapleCastLiveBoardApp:
         self.start_emergency_hotkey_watcher()
         self._sync_discord_bot_state()
         self._sync_voice_agent_state()
-        self._sync_telemetry_hub_state()
+        self._sync_cloud_hub_state()
         self._clear_watchdog_clean_exit()
         if self._watchdog_enabled_cache:
             self.root.after(1500, self._ensure_watchdog_running)
@@ -2244,9 +2244,9 @@ class MapleCastLiveBoardApp:
             ("telegram_chat_id", self.telegram_chat_id_var, False),
             ("voice_alerts_telegram", self.voice_alerts_telegram_var, True),
             ("voice_alerts_discord", self.voice_alerts_discord_var, True),
-            ("telemetry_hub_enabled", self.telemetry_hub_enabled_var, True),
-            ("telemetry_hub_url", self.telemetry_hub_url_var, False),
-            ("telemetry_hub_token", self.telemetry_hub_token_var, False),
+            ("cloud_hub_enabled", self.cloud_hub_enabled_var, True),
+            ("cloud_hub_email", self.cloud_hub_email_var, False),
+            ("cloud_hub_password", self.cloud_hub_password_var, False),
         ):
             if k in data:
                 var.set(bool(data[k]) if is_bool else str(data[k] or ""))
@@ -2276,8 +2276,8 @@ class MapleCastLiveBoardApp:
         except Exception:
             pass
         try:
-            if getattr(self, "_telemetry", None) is not None:
-                self._telemetry.stop()
+            if getattr(self, "_cloud_hub", None) is not None:
+                self._cloud_hub.stop()
         except Exception:
             pass
         try:
@@ -2352,14 +2352,14 @@ class MapleCastLiveBoardApp:
         self.cfg["telegram_chat_id"] = (self.telegram_chat_id_var.get() or "").strip()
         self.cfg["voice_alerts_telegram"] = bool(self.voice_alerts_telegram_var.get())
         self.cfg["voice_alerts_discord"] = bool(self.voice_alerts_discord_var.get())
-        self.cfg["telemetry_hub_enabled"] = bool(self.telemetry_hub_enabled_var.get())
-        self.cfg["telemetry_hub_url"] = (self.telemetry_hub_url_var.get() or "").strip()
-        self.cfg["telemetry_hub_token"] = (self.telemetry_hub_token_var.get() or "").strip()
+        self.cfg["cloud_hub_enabled"] = bool(self.cloud_hub_enabled_var.get())
+        self.cfg["cloud_hub_email"] = (self.cloud_hub_email_var.get() or "").strip()
+        self.cfg["cloud_hub_password"] = self.cloud_hub_password_var.get() or ""
         self.cfg["ui_theme"] = self._get_theme_name()
         self._sync_ai_supervisor_config()
         self._sync_discord_bot_state()
         self._sync_voice_agent_state()
-        self._sync_telemetry_hub_state()
+        self._sync_cloud_hub_state()
         if self._watchdog_enabled_cache:
             self._ensure_watchdog_running()
         try:
@@ -4395,67 +4395,67 @@ class MapleCastLiveBoardApp:
         self.voice_status_lbl.pack(fill="x", pady=(8, 0))
         self._update_voice_status_label()
 
-        # --- Tarjeta Telemetry Hub (Dashboard Web Remoto) ---
-        thcard = tk.Frame(inner, bg=CARD, highlightbackground=BORDER, highlightthickness=1, padx=14, pady=12)
-        thcard.pack(fill="x", padx=16, pady=(0, 8))
-        self._settings_cards["telemetry_hub"] = thcard
-        tk.Label(thcard, text="Telemetry Hub (Web Remota)", font=("Segoe UI", 9, "bold"), fg=TEXT, bg=CARD, anchor="w").pack(fill="x", pady=(0, 4))
+        # --- Tarjeta Cloud Hub (Firebase 24/7 — sin túneles ni instalaciones extra) ---
+        chcard = tk.Frame(inner, bg=CARD, highlightbackground=BORDER, highlightthickness=1, padx=14, pady=12)
+        chcard.pack(fill="x", padx=16, pady=(0, 8))
+        self._settings_cards["cloud_hub"] = chcard
+        tk.Label(chcard, text="Cloud Hub (Firebase 24/7)", font=("Segoe UI", 9, "bold"), fg=TEXT, bg=CARD, anchor="w").pack(fill="x", pady=(0, 4))
         tk.Checkbutton(
-            thcard, text="Enviar eventos y capturas al Telemetry Hub en tiempo real",
-            variable=self.telemetry_hub_enabled_var,
+            chcard, text="Enviar eventos y capturas a la web admin (Firebase) en tiempo real",
+            variable=self.cloud_hub_enabled_var,
             bg=CARD, fg=SEC, selectcolor=T["CHECK_SELECT"],
             activebackground=CARD, activeforeground=TEXT,
             font=("Segoe UI", 8), cursor="hand2", bd=0, highlightthickness=0, anchor="w",
         ).pack(fill="x", pady=(0, 6))
-        tk.Label(thcard, text="URL del Hub (Tailscale / Cloudflare HTTPS / LAN):", font=("Segoe UI", 7), fg=MUTED, bg=CARD, anchor="w").pack(fill="x")
+        tk.Label(chcard, text="Correo del Cloud Hub:", font=("Segoe UI", 7), fg=MUTED, bg=CARD, anchor="w").pack(fill="x")
         tk.Entry(
-            thcard, textvariable=self.telemetry_hub_url_var,
+            chcard, textvariable=self.cloud_hub_email_var,
             font=("Segoe UI", 8), bg=INPUT_BG, fg=TEXT,
             insertbackground=TEXT, bd=0, relief="flat",
             highlightbackground=INPUT_BD, highlightcolor=T["ACCENT"], highlightthickness=1,
         ).pack(fill="x", pady=(2, 6), ipady=3)
-        tk.Label(thcard, text="Token secreto del Hub:", font=("Segoe UI", 7), fg=MUTED, bg=CARD, anchor="w").pack(fill="x")
-        th_tok_row = tk.Frame(thcard, bg=CARD)
-        th_tok_row.pack(fill="x", pady=(2, 8))
-        self._th_tok_visible = False
-        self.th_token_entry = tk.Entry(
-            th_tok_row, textvariable=self.telemetry_hub_token_var, show="•",
+        tk.Label(chcard, text="Contraseña:", font=("Segoe UI", 7), fg=MUTED, bg=CARD, anchor="w").pack(fill="x")
+        ch_pw_row = tk.Frame(chcard, bg=CARD)
+        ch_pw_row.pack(fill="x", pady=(2, 8))
+        self._ch_pw_visible = False
+        self.ch_pw_entry = tk.Entry(
+            ch_pw_row, textvariable=self.cloud_hub_password_var, show="•",
             font=("Segoe UI", 8), bg=INPUT_BG, fg=TEXT,
             insertbackground=TEXT, bd=0, relief="flat",
             highlightbackground=INPUT_BD, highlightcolor=T["ACCENT"], highlightthickness=1,
         )
-        self.th_token_entry.pack(side="left", fill="x", expand=True, ipady=3)
+        self.ch_pw_entry.pack(side="left", fill="x", expand=True, ipady=3)
 
-        def _toggle_th_tok():
-            self._th_tok_visible = not self._th_tok_visible
-            self.th_token_entry.config(show="" if self._th_tok_visible else "•")
-            th_eye_lbl.config(text="Ocultar" if self._th_tok_visible else "Ver")
+        def _toggle_ch_pw():
+            self._ch_pw_visible = not self._ch_pw_visible
+            self.ch_pw_entry.config(show="" if self._ch_pw_visible else "•")
+            ch_eye_lbl.config(text="Ocultar" if self._ch_pw_visible else "Ver")
 
-        w_theye, th_eye_lbl = self._make_btn(
-            th_tok_row, "Ver", _toggle_th_tok,
+        w_cheye, ch_eye_lbl = self._make_btn(
+            ch_pw_row, "Ver", _toggle_ch_pw,
             bg=T["BTN_BG"], fg=T["BTN_FG"], hover_bg=T["BTN_HOVER"], border=T["BTN_BD"],
             font=("Segoe UI", 7, "bold"), padx=8, pady=3,
         )
-        w_theye.pack(side="left", padx=(6, 0))
-        th_btns = tk.Frame(thcard, bg=CARD)
-        th_btns.pack(fill="x")
-        w_thsv, _ = self._make_btn(
-            th_btns, "Guardar Hub",
-            lambda: (self.save_config(), self.set_status("✅ Telemetry Hub guardado.", T["OK_FG"])),
+        w_cheye.pack(side="left", padx=(6, 0))
+        ch_btns = tk.Frame(chcard, bg=CARD)
+        ch_btns.pack(fill="x")
+        w_chsv, _ = self._make_btn(
+            ch_btns, "Guardar Cloud",
+            lambda: (self.save_config(), self.set_status("✅ Cloud Hub (Firebase) guardado.", T["OK_FG"])),
             bg=T["EMERALD_BG"], fg=T["EMERALD_FG"], hover_bg=T["TEAL_BTN_HOVER"], border=T["EMERALD_BD"],
             font=("Segoe UI", 8, "bold"), padx=10, pady=4,
         )
-        w_thsv.pack(side="left")
-        w_thts, _ = self._make_btn(
-            th_btns, "Probar conexión", self.test_telemetry_hub_connection,
+        w_chsv.pack(side="left")
+        w_chts, _ = self._make_btn(
+            ch_btns, "Probar conexión", self.test_cloud_hub_connection,
             bg=T["INDIGO_BTN_BG"], fg=T["INDIGO_BTN_FG"], hover_bg=T["INDIGO_BTN_HOVER"], border=T["INDIGO_BTN_BD"],
             font=("Segoe UI", 8, "bold"), padx=10, pady=4,
         )
-        w_thts.pack(side="left", padx=(6, 0))
-        self.telemetry_status_lbl = tk.Label(
-            thcard, text="", font=("Segoe UI", 7), fg=MUTED, bg=CARD, anchor="w", width=1,
+        w_chts.pack(side="left", padx=(6, 0))
+        self.cloud_hub_status_lbl = tk.Label(
+            chcard, text="", font=("Segoe UI", 7), fg=MUTED, bg=CARD, anchor="w", width=1,
         )
-        self.telemetry_status_lbl.pack(fill="x", pady=(6, 0))
+        self.cloud_hub_status_lbl.pack(fill="x", pady=(6, 0))
 
         lcard = tk.Frame(inner, bg=CARD, highlightbackground=BORDER, highlightthickness=1, padx=14, pady=12)
         lcard.pack(fill="x", padx=16, pady=(0, 10))
@@ -7200,8 +7200,8 @@ class MapleCastLiveBoardApp:
         metrics = getattr(self, "_metrics", None)
         ev_kind = "other"
         map_k_ev = str(map_label or getattr(self, "current_map_key", "") or "")
-        tel = getattr(self, "_telemetry", None)
-        tel_on = bool(tel is not None and tel.is_enabled())
+        chub = getattr(self, "_cloud_hub", None)
+        chub_on = bool(chub is not None and chub.is_enabled())
         resolved_flag = ("recuper" in str(action_taken or "").lower() or "reanud" in str(action_taken or "").lower())
         clean_title = re.sub(r"^[🚨⚠️🛡️🛡🔌\s]+", "", str(title or "")).strip() or "Error"
         if metrics is not None:
@@ -7225,15 +7225,15 @@ class MapleCastLiveBoardApp:
                 map_label=str(map_label or getattr(self, "current_map_label", "") or ""),
                 channel=target_ch,
                 resolved=resolved_flag,
-                emit_telemetry=not tel_on,
+                emit_telemetry=not chub_on,
             )
 
         pre_img_bytes = None
         pre_cv_state = None
-        if tel_on:
+        if chub_on:
             try:
                 pre_img_bytes, pre_cv_state = self._capture_error_snapshot_and_diag()
-                tel.enqueue_event({
+                chub.enqueue_event({
                     "kind": ev_kind,
                     "title": clean_title,
                     "cause": str(reason or ""),
@@ -7243,7 +7243,6 @@ class MapleCastLiveBoardApp:
                     "channel": target_ch,
                     "ok": False,
                     "resolved": resolved_flag,
-                    "meta": {"phase": str(phase or ""), "cv_state": str(pre_cv_state or "")},
                 }, screenshot_bytes=pre_img_bytes)
             except Exception:
                 pass
@@ -7917,7 +7916,7 @@ class MapleCastLiveBoardApp:
             f"MapleStory no volvió a detectarse tras {int(GAME_RETURN_MAX_WAIT_SEC // 60)} min de espera.",
         )
 
-    def _get_telemetry_pc_state(self):
+    def _get_cloud_hub_pc_state(self):
         try:
             wf = str(getattr(self, "_worker_filter_cache", "") or (self.cfg.get("worker_filter") if isinstance(getattr(self, "cfg", None), dict) else "") or "")
         except Exception:
@@ -7932,32 +7931,32 @@ class MapleCastLiveBoardApp:
             "round_num": int(getattr(self, "round_counter", 0) or 0),
         }
 
-    def _sync_telemetry_hub_state(self):
-        tel = getattr(self, "_telemetry", None)
-        if tel is None:
+    def _sync_cloud_hub_state(self):
+        chub = getattr(self, "_cloud_hub", None)
+        if chub is None:
             return
         try:
-            tel.pc_name = self._get_pc_display_name()
-            tel.configure(
-                bool(getattr(self, "_telemetry_hub_enabled_cache", False)),
-                getattr(self, "_telemetry_hub_url_cache", ""),
-                getattr(self, "_telemetry_hub_token_cache", ""),
+            chub.pc_name = self._get_pc_display_name()
+            chub.configure(
+                bool(getattr(self, "_cloud_hub_enabled_cache", False)),
+                getattr(self, "_cloud_hub_email_cache", ""),
+                getattr(self, "_cloud_hub_password_cache", ""),
             )
         except Exception:
             pass
 
-    def test_telemetry_hub_connection(self):
+    def test_cloud_hub_connection(self):
         self.save_config()
-        url = (self.telemetry_hub_url_var.get() or "").strip()
-        tok = (self.telemetry_hub_token_var.get() or "").strip()
-        if not TELEMETRY_CLIENT_OK or telemetry_client is None:
+        em = (self.cloud_hub_email_var.get() or "").strip()
+        pw = self.cloud_hub_password_var.get() or ""
+        if not FIREBASE_TELEMETRY_OK or firebase_telemetry is None:
             return
 
         def _run():
-            ok, msg = telemetry_client.TelemetryClient.test_connection(url, tok)
+            ok, msg = firebase_telemetry.FirebaseTelemetryClient.test_connection(em, pw)
             def _ui():
-                if hasattr(self, "telemetry_status_lbl"):
-                    self.telemetry_status_lbl.config(text=("✅ " if ok else "⚠️ ") + msg, fg="#34D399" if ok else "#FBBF24")
+                if hasattr(self, "cloud_hub_status_lbl"):
+                    self.cloud_hub_status_lbl.config(text=("✅ " if ok else "⚠️ ") + msg, fg="#34D399" if ok else "#FBBF24")
                 self.set_status(("✅ " if ok else "⚠️ ") + msg, "#34D399" if ok else "#FBBF24")
             self._safe_ui(_ui)
         threading.Thread(target=_run, daemon=True).start()
