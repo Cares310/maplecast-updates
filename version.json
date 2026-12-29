@@ -1,7 +1,7 @@
 {
-  "version": "1.2.16",
+  "version": "1.2.17",
   "released_at": "2026-12-29",
-  "notes": "Soni3Laws v1.2.16: centra con precisión la caja SEARCH en todas las escalas (detectando la barra gris 'All'), añade re-centrado en vivo y moveTo antes del clic en SEARCH, y realiza el clic inicial de auto-calibración dentro del minimapa para no tocar NPCs ni elementos del recorrido.",
+  "notes": "Soni3Laws v1.2.17: unifica el punto de clic de enfoque al iniciar/calibrar y al cambiar de mapa calculando el centro del juego de MapleStory ligeramente a la derecha (57% ancho, 50% alto).",
   "files": [
     "app_live_board.py",
     "support_tools.py",
@@ -26,6 +26,6 @@
     "assets/town_buff_f6.png"
   ],
   "exe_file": "Soni3Laws.exe",
-  "exe_url": "https://github.com/Cares310/maplecast-updates/releases/download/v1.2.16/Soni3Laws.exe",
-  "exe_sha256": "49596a40df994176bbdb8ffee3ff25c27642285174e0a3226aafadc58175ff18"
+  "exe_url": "https://github.com/Cares310/maplecast-updates/releases/download/v1.2.17/Soni3Laws.exe",
+  "exe_sha256": "074d9cd4ba5b765c1c6ef18bba70fb39c910f7f4f46da23e8098978948634644"
 }

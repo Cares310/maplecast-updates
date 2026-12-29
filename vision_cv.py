@@ -131,12 +131,17 @@ def detect_game_viewport_cv(img, exclude_rect=None):
                     int(min(ww - 10, cx + round(52 * s_mm))),
                     int(min(hh - 10, cy + round(58 * s_mm))),
                 )
+                center_right_focus = (
+                    int(min(ww - 20, cx + round(cw * 0.57))),
+                    int(min(hh - 20, cy + round(eh * 0.50))),
+                )
                 return {
                     "rect": (int(cx), int(cy), int(cw), int(eh)),
                     "focus": (int(cx + cw * 0.45), int(cy + max(120, eh * 0.48))),
                     "titlebar_focus": titlebar_focus,
                     "hud_focus": None,
                     "minimap_focus": minimap_focus,
+                    "center_right_focus": center_right_focus,
                     "hp_bar": None,
                 }
             return None
@@ -166,12 +171,18 @@ def detect_game_viewport_cv(img, exclude_rect=None):
             int(max(0, min(ww - 10, mm_cx + round(52 * s_mm)))),
             int(max(0, min(hh - 10, mm_cy + round(58 * s_mm)))),
         )
+        vw, vh = int(right - left), int(bottom - top)
+        center_right_focus = (
+            int(min(ww - 20, left + round(vw * 0.57))),
+            int(min(hh - 20, top + round(vh * 0.50))),
+        )
         return {
-            "rect": (int(left), int(top), int(right - left), int(bottom - top)),
+            "rect": (int(left), int(top), vw, vh),
             "focus": focus,
             "titlebar_focus": titlebar_focus,
             "hud_focus": hud_focus,
             "minimap_focus": minimap_focus,
+            "center_right_focus": center_right_focus,
             "hp_bar": (int(x0), int(y0), int(bw), int(bh)),
         }
     except Exception:

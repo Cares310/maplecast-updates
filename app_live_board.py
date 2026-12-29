@@ -198,7 +198,7 @@ LIVE_REFRESH_INTERVAL_SEC = 15.0
 BRIDGE_STALE_SEC = 120.0
 BRIDGE_CMD_TTL_SEC = 180.0
 APP_NAME = "Soni3Laws"
-APP_VERSION = "1.2.16"
+APP_VERSION = "1.2.17"
 REQUIRED_USERSCRIPT_MIN_VER = (5, 6)
 PRIORITY_WATCH_ROUNDS = 2
 MAX_CONSECUTIVE_ABORTED_ROUNDS = 3
@@ -5201,8 +5201,8 @@ class MapleCastLiveBoardApp:
 
             wmap_k = self._get_keybind("_world_map_key_cache", "w")
             self.set_status(f"🤖 1/2: Abriendo World Map ({wmap_k.upper()}) para localizar SEARCH...", "#FFD54F")
-            mm_fx, mm_fy = self._click_minimap_focus_safe(relock=False)
-            self.log_event(f"🗺️ Foco inicial de calibración en minimapa: ({mm_fx}, {mm_fy})")
+            cal_fx, cal_fy = self._click_game_focus_safe(relock=False)
+            self.log_event(f"🎯 Foco inicial de calibración (derecha del centro): ({cal_fx}, {cal_fy})")
             time.sleep(0.18)
             located = self.auto_locate_world_map_search(save_if_drifted=True)
             if located is None:
@@ -5210,7 +5210,7 @@ class MapleCastLiveBoardApp:
                 time.sleep(0.60)
                 located = self.auto_locate_world_map_search(save_if_drifted=True)
             if located is None:
-                self._click_minimap_focus_safe(relock=False)
+                self._click_game_focus_safe(relock=False)
                 time.sleep(0.15)
                 pydirectinput.press(wmap_k)
                 time.sleep(0.65)
@@ -5241,14 +5241,14 @@ class MapleCastLiveBoardApp:
                 time.sleep(0.25)
 
             self.set_status("🤖 2/2: Abriendo Canales (|) para localizar CH.1–CH.31...", "#CE93D8")
-            self._click_minimap_focus_safe(relock=False)
+            self._click_game_focus_safe(relock=False)
             self._park_mouse_away_from_channels()
             time.sleep(0.12)
             self.open_channel_dialog()
             time.sleep(0.45)
             ch_det = self.detect_active_channel_in_grid(force_auto=True)
             if ch_det is None:
-                self._click_minimap_focus_safe(relock=False)
+                self._click_game_focus_safe(relock=False)
                 self._park_mouse_away_from_channels()
                 time.sleep(0.12)
                 self.open_channel_dialog()
@@ -8097,6 +8097,7 @@ class MapleCastLiveBoardApp:
             tb_f = vp.get("titlebar_focus")
             hud_f = vp.get("hud_focus")
             mm_f = vp.get("minimap_focus")
+            cr_f = vp.get("center_right_focus")
             hp_b = vp.get("hp_bar")
             abs_vp = {
                 "left": int(ox + gx),
@@ -8107,6 +8108,7 @@ class MapleCastLiveBoardApp:
                 "titlebar_focus": (int(ox + tb_f[0]), int(oy + tb_f[1])) if tb_f else None,
                 "hud_focus": (int(ox + hud_f[0]), int(oy + hud_f[1])) if hud_f else None,
                 "minimap_focus": (int(ox + mm_f[0]), int(oy + mm_f[1])) if mm_f else None,
+                "center_right_focus": (int(ox + cr_f[0]), int(oy + cr_f[1])) if cr_f else None,
                 "hp_bar": (int(ox + hp_b[0]), int(oy + hp_b[1]), int(hp_b[2]), int(hp_b[3])) if hp_b else None,
             }
             self._cv_game_viewport = abs_vp
@@ -8150,6 +8152,7 @@ class MapleCastLiveBoardApp:
             tb_f = game.get("titlebar_focus")
             hud_f = game.get("hud_focus")
             mm_f = game.get("minimap_focus")
+            cr_f = game.get("center_right_focus")
             hp_b = game.get("hp_bar")
             self._cv_game_viewport = {
                 "left": int(ox + gx), "top": int(oy + gy), "width": int(gw), "height": int(gh),
@@ -8157,6 +8160,7 @@ class MapleCastLiveBoardApp:
                 "titlebar_focus": (int(ox + tb_f[0]), int(oy + tb_f[1])) if tb_f else None,
                 "hud_focus": (int(ox + hud_f[0]), int(oy + hud_f[1])) if hud_f else None,
                 "minimap_focus": (int(ox + mm_f[0]), int(oy + mm_f[1])) if mm_f else None,
+                "center_right_focus": (int(ox + cr_f[0]), int(oy + cr_f[1])) if cr_f else None,
                 "hp_bar": (int(ox + hp_b[0]), int(oy + hp_b[1]), int(hp_b[2]), int(hp_b[3])) if hp_b else None,
             }
             updates["game_focus_coords"] = [fx, fy]
@@ -8435,27 +8439,35 @@ class MapleCastLiveBoardApp:
         return (360, 380)
 
     def _get_npc_safe_click_focus_coords(self, allow_live_detect=True):
-        """Punto seguro DENTRO del cliente de MapleStory/CRD sin tocar NPCs ni Quick Move (HP bar HUD > borde inferior HUD > fallback).
-        Nunca clica la barra de título del SO porque eso NO enfoca el canvas de Chrome Remote Desktop ni sincroniza el portapapeles."""
-        def _extract_hud_pt(vp_obj):
+        """Punto unificado de enfoque dentro del cliente de MapleStory/CRD: ligeramente a la derecha del centro (57% ancho, 50% alto).
+        Usado igual al iniciar/calibrar y al cambiar de mapa para que ambos clics caigan siempre en el mismo lugar."""
+        def _extract_focus_pt(vp_obj):
             if not isinstance(vp_obj, dict):
                 return None
-            if vp_obj.get("hud_focus"):
-                return (int(vp_obj["hud_focus"][0]), int(vp_obj["hud_focus"][1]))
+            if vp_obj.get("center_right_focus"):
+                return (int(vp_obj["center_right_focus"][0]), int(vp_obj["center_right_focus"][1]))
             if vp_obj.get("width", 0) >= 300 and vp_obj.get("height", 0) >= 200:
                 return (
-                    int(vp_obj["left"] + vp_obj["width"] * 0.48),
-                    int(vp_obj["top"] + vp_obj["height"] - max(18, int(vp_obj["height"] * 0.05))),
+                    int(vp_obj["left"] + round(vp_obj["width"] * 0.57)),
+                    int(vp_obj["top"] + round(vp_obj["height"] * 0.50)),
                 )
+            if vp_obj.get("hud_focus"):
+                return (int(vp_obj["hud_focus"][0]), int(vp_obj["hud_focus"][1]))
             return None
 
-        pt = _extract_hud_pt(getattr(self, "_cv_game_viewport", None))
+        pt = _extract_focus_pt(getattr(self, "_cv_game_viewport", None))
         if pt is not None:
             return pt
         if allow_live_detect:
-            pt = _extract_hud_pt(self.detect_game_viewport_live())
+            pt = _extract_focus_pt(self.detect_game_viewport_live())
             if pt is not None:
                 return pt
+        win_box = self._get_auto_game_window_box()
+        if isinstance(win_box, dict) and win_box.get("width", 0) >= 300 and win_box.get("height", 0) >= 200:
+            return (
+                int(win_box["left"] + round(win_box["width"] * 0.57)),
+                int(win_box["top"] + round(win_box["height"] * 0.50)),
+            )
         return self._get_safe_game_focus_coords()
 
     def _click_game_focus_safe(self, relock=False, allow_live_detect=True):
@@ -10179,17 +10191,19 @@ class MapleCastLiveBoardApp:
                     time.sleep(0.18)
                     self.dismiss_escape_menu_if_open(context="open_world_map")
                     self.dismiss_npc_dialog_if_open(context="open_world_map")
-                    # Re-clicar solo si hay HUD HP o borde inferior HUD verificado (sale del chat activo sin tocar NPCs ni centro del mapa tras ESC)
+                    # Re-clicar en el mismo punto unificado (derecha del centro) solo si hay viewport cacheado
                     vp_cached = getattr(self, "_cv_game_viewport", None)
                     safe_pt = None
                     if isinstance(vp_cached, dict):
-                        if vp_cached.get("hud_focus"):
-                            safe_pt = (int(vp_cached["hud_focus"][0]), int(vp_cached["hud_focus"][1]))
+                        if vp_cached.get("center_right_focus"):
+                            safe_pt = (int(vp_cached["center_right_focus"][0]), int(vp_cached["center_right_focus"][1]))
                         elif vp_cached.get("width", 0) >= 300 and vp_cached.get("height", 0) >= 200:
                             safe_pt = (
-                                int(vp_cached["left"] + vp_cached["width"] * 0.48),
-                                int(vp_cached["top"] + vp_cached["height"] - max(18, int(vp_cached["height"] * 0.05))),
+                                int(vp_cached["left"] + round(vp_cached["width"] * 0.57)),
+                                int(vp_cached["top"] + round(vp_cached["height"] * 0.50)),
                             )
+                        elif vp_cached.get("hud_focus"):
+                            safe_pt = (int(vp_cached["hud_focus"][0]), int(vp_cached["hud_focus"][1]))
                     if safe_pt is not None:
                         pyautogui.click(safe_pt[0], safe_pt[1])
                     time.sleep(0.12)
