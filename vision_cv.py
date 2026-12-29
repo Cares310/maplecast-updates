@@ -126,11 +126,17 @@ def detect_game_viewport_cv(img, exclude_rect=None):
                 cx, cy, cw = tb
                 est_h = min(hh - cy, int(round(cw * 0.62)))
                 eh = max(240, int(est_h))
+                s_mm = max(0.75, min(1.8, cw / 705.0))
+                minimap_focus = (
+                    int(min(ww - 10, cx + round(52 * s_mm))),
+                    int(min(hh - 10, cy + round(58 * s_mm))),
+                )
                 return {
                     "rect": (int(cx), int(cy), int(cw), int(eh)),
                     "focus": (int(cx + cw * 0.45), int(cy + max(120, eh * 0.48))),
                     "titlebar_focus": titlebar_focus,
                     "hud_focus": None,
+                    "minimap_focus": minimap_focus,
                     "hp_bar": None,
                 }
             return None
@@ -149,11 +155,23 @@ def detect_game_viewport_cv(img, exclude_rect=None):
             int(max(top + 90, bottom - int((bottom - top) * 0.44))),
         )
         hud_focus = (int(x0 + max(8, bw // 2)), int(y0 + max(2, bh // 2)))
+        if tb is not None:
+            mm_cx, mm_cy = int(tb[0]), int(tb[1])
+            mm_w = min(int(tb[2]), right - left)
+        else:
+            mm_cx, mm_cy = int(left), int(top)
+            mm_w = int(right - left)
+        s_mm = max(0.75, min(1.8, mm_w / 705.0))
+        minimap_focus = (
+            int(max(0, min(ww - 10, mm_cx + round(52 * s_mm)))),
+            int(max(0, min(hh - 10, mm_cy + round(58 * s_mm)))),
+        )
         return {
             "rect": (int(left), int(top), int(right - left), int(bottom - top)),
             "focus": focus,
             "titlebar_focus": titlebar_focus,
             "hud_focus": hud_focus,
+            "minimap_focus": minimap_focus,
             "hp_bar": (int(x0), int(y0), int(bw), int(bh)),
         }
     except Exception:
@@ -679,6 +697,28 @@ def _find_first_green_result_y(roi, cl, cr, card_top):
     return (int(card_top + 86), False)
 
 
+def _find_search_input_center_y(gray_all, cl, cr, card_top, rh):
+    """Calcula el centro Y real de la banda blanca del campo SEARCH detectando dónde inicia la barra gris 'All'."""
+    ix0, ix1 = max(0, int(cl + 8)), max(int(cl + 9), int(cr - 8))
+    y_start = max(0, int(card_top + 10))
+    y_end = min(int(rh), int(card_top + 48))
+    run_start = None
+    all_top = None
+    for y in range(y_start, y_end):
+        row = gray_all[y, ix0:ix1]
+        if row.size > 0 and float(row.mean()) >= 0.45:
+            if run_start is None:
+                run_start = y
+            if (y - run_start + 1) >= 4:
+                all_top = run_start
+                break
+        else:
+            run_start = None
+    if all_top is not None and (all_top - card_top) >= 12:
+        return int(round((card_top + all_top - 1) / 2.0))
+    return int(round(card_top + max(8.0, (cr - cl) * 0.12)))
+
+
 def detect_world_map_search_cv(img, region=None):
     """
     Auto-localiza el panel SEARCH del World Map en 2 etapas:
@@ -735,12 +775,12 @@ def detect_world_map_search_cv(img, region=None):
             cr = cx_start
             while cr < rw - 1 and col_w[cr + 1] >= 0.35:
                 cr += 1
-            if not (82 <= (cr - cl + 1) <= 195):
+            if not (68 <= (cr - cl + 1) <= 195):
                 continue
 
             card_top = cy_probe
             for yy in range(max(0, y0 + bh), cy_probe + 1):
-                if white[yy, cl + 6:max(cl + 7, cr - 6)].mean() >= 0.65:
+                if white[yy, cl + 6:max(cl + 7, cr - 6)].mean() >= 0.55:
                     card_top = yy
                     break
 
@@ -752,14 +792,16 @@ def detect_world_map_search_cv(img, region=None):
             if (by1 - by0) < 20 or dark_slate[by0:by1, cl + 8:max(cl + 9, cr - 8)].mean() < 0.60:
                 continue
 
-            ay0, ay1 = min(rh - 1, card_top + 28), min(rh, card_top + 42)
+            ay0 = min(rh - 1, card_top + max(12, int((cr - cl) * 0.22)))
+            ay1 = min(rh, card_top + max(28, int((cr - cl) * 0.44)))
             if (ay1 - ay0) < 6 or gray_all[ay0:ay1, cl + 12:max(cl + 13, cr - 12)].mean() < 0.35:
                 continue
 
             res_y, has_res = _find_first_green_result_y(roi, cl, cr, card_top)
             sx = rx0 + (cl + cr) // 2
+            sy = ry0 + _find_search_input_center_y(gray_all, cl, cr, card_top, rh)
             return {
-                "search": (int(sx), int(ry0 + card_top + 16)),
+                "search": (int(sx), int(sy)),
                 "result": (int(sx), int(ry0 + res_y)),
                 "panel_left": int(rx0 + cl),
                 "card": (int(rx0 + cl), int(ry0 + card_top), int(rx0 + cr), int(ry0 + card_top + 69)),
@@ -774,7 +816,7 @@ def detect_world_map_search_cv(img, region=None):
         num_w, _lw, stats_w, _cw = cv2.connectedComponentsWithStats(w_closed, connectivity=8)
         for i in range(1, num_w):
             x0, y0, bw, bh, area = stats_w[i]
-            if not (82 <= bw <= 195 and 12 <= bh <= 95):
+            if not (68 <= bw <= 195 and 12 <= bh <= 95):
                 continue
             if area < bw * bh * 0.48:
                 continue
@@ -782,7 +824,7 @@ def detect_world_map_search_cv(img, region=None):
             in_top, in_bot = int(y0), int(y0 + bh - 1)
             ix0, ix1 = cl + 6, max(cl + 7, cr - 6)
 
-            if bh >= 48:
+            if bh >= 42:
                 # Tarjeta SEARCH completa unida: blanco arriba -> barra gris 'All' -> blanco 'Level Range' -> oscuro abajo
                 t_a, t_b = in_top, in_top + int(bh * 0.36)
                 m_a, m_b = in_top + int(bh * 0.38), in_top + int(bh * 0.63)
@@ -790,7 +832,7 @@ def detect_world_map_search_cv(img, region=None):
                 d_a, d_b = min(rh - 1, in_bot + 5), min(rh, in_bot + 60)
                 if (t_b - t_a) < 8 or (m_b - m_a) < 8 or (l_b - l_a) < 10 or (d_b - d_a) < 18:
                     continue
-                if float(white[t_a:t_b, ix0:ix1].mean()) < 0.55:
+                if float(white[t_a:t_b, ix0:ix1].mean()) < 0.42:
                     continue
                 if float(gray_all[m_a:m_b, ix0:ix1].mean()) < 0.55:
                     continue
@@ -800,7 +842,7 @@ def detect_world_map_search_cv(img, region=None):
                     continue
                 res_y, has_res = _find_first_green_result_y(roi, cl, cr, in_top)
                 sx = rx0 + (cl + cr) // 2
-                sy = ry0 + (t_a + t_b) // 2
+                sy = ry0 + _find_search_input_center_y(gray_all, cl, cr, in_top, rh)
                 return {
                     "search": (int(sx), int(sy)),
                     "result": (int(sx), int(ry0 + res_y)),

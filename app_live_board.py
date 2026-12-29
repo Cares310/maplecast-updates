@@ -198,7 +198,7 @@ LIVE_REFRESH_INTERVAL_SEC = 15.0
 BRIDGE_STALE_SEC = 120.0
 BRIDGE_CMD_TTL_SEC = 180.0
 APP_NAME = "Soni3Laws"
-APP_VERSION = "1.2.15"
+APP_VERSION = "1.2.16"
 REQUIRED_USERSCRIPT_MIN_VER = (5, 6)
 PRIORITY_WATCH_ROUNDS = 2
 MAX_CONSECUTIVE_ABORTED_ROUNDS = 3
@@ -5201,7 +5201,8 @@ class MapleCastLiveBoardApp:
 
             wmap_k = self._get_keybind("_world_map_key_cache", "w")
             self.set_status(f"🤖 1/2: Abriendo World Map ({wmap_k.upper()}) para localizar SEARCH...", "#FFD54F")
-            self._click_game_focus_safe(relock=False)
+            mm_fx, mm_fy = self._click_minimap_focus_safe(relock=False)
+            self.log_event(f"🗺️ Foco inicial de calibración en minimapa: ({mm_fx}, {mm_fy})")
             time.sleep(0.18)
             located = self.auto_locate_world_map_search(save_if_drifted=True)
             if located is None:
@@ -5209,7 +5210,7 @@ class MapleCastLiveBoardApp:
                 time.sleep(0.60)
                 located = self.auto_locate_world_map_search(save_if_drifted=True)
             if located is None:
-                self._click_game_focus_safe(relock=False)
+                self._click_minimap_focus_safe(relock=False)
                 time.sleep(0.15)
                 pydirectinput.press(wmap_k)
                 time.sleep(0.65)
@@ -5240,14 +5241,14 @@ class MapleCastLiveBoardApp:
                 time.sleep(0.25)
 
             self.set_status("🤖 2/2: Abriendo Canales (|) para localizar CH.1–CH.31...", "#CE93D8")
-            self._click_game_focus_safe(relock=False)
+            self._click_minimap_focus_safe(relock=False)
             self._park_mouse_away_from_channels()
             time.sleep(0.12)
             self.open_channel_dialog()
             time.sleep(0.45)
             ch_det = self.detect_active_channel_in_grid(force_auto=True)
             if ch_det is None:
-                self._click_game_focus_safe(relock=False)
+                self._click_minimap_focus_safe(relock=False)
                 self._park_mouse_away_from_channels()
                 time.sleep(0.12)
                 self.open_channel_dialog()
@@ -8095,6 +8096,7 @@ class MapleCastLiveBoardApp:
             fx, fy = vp["focus"]
             tb_f = vp.get("titlebar_focus")
             hud_f = vp.get("hud_focus")
+            mm_f = vp.get("minimap_focus")
             hp_b = vp.get("hp_bar")
             abs_vp = {
                 "left": int(ox + gx),
@@ -8104,6 +8106,7 @@ class MapleCastLiveBoardApp:
                 "focus": (int(ox + fx), int(oy + fy)),
                 "titlebar_focus": (int(ox + tb_f[0]), int(oy + tb_f[1])) if tb_f else None,
                 "hud_focus": (int(ox + hud_f[0]), int(oy + hud_f[1])) if hud_f else None,
+                "minimap_focus": (int(ox + mm_f[0]), int(oy + mm_f[1])) if mm_f else None,
                 "hp_bar": (int(ox + hp_b[0]), int(oy + hp_b[1]), int(hp_b[2]), int(hp_b[3])) if hp_b else None,
             }
             self._cv_game_viewport = abs_vp
@@ -8146,12 +8149,14 @@ class MapleCastLiveBoardApp:
             gx, gy, gw, gh = game["rect"]
             tb_f = game.get("titlebar_focus")
             hud_f = game.get("hud_focus")
+            mm_f = game.get("minimap_focus")
             hp_b = game.get("hp_bar")
             self._cv_game_viewport = {
                 "left": int(ox + gx), "top": int(oy + gy), "width": int(gw), "height": int(gh),
                 "focus": (fx, fy),
                 "titlebar_focus": (int(ox + tb_f[0]), int(oy + tb_f[1])) if tb_f else None,
                 "hud_focus": (int(ox + hud_f[0]), int(oy + hud_f[1])) if hud_f else None,
+                "minimap_focus": (int(ox + mm_f[0]), int(oy + mm_f[1])) if mm_f else None,
                 "hp_bar": (int(ox + hp_b[0]), int(oy + hp_b[1]), int(hp_b[2]), int(hp_b[3])) if hp_b else None,
             }
             updates["game_focus_coords"] = [fx, fy]
@@ -8462,6 +8467,48 @@ class MapleCastLiveBoardApp:
             pyautogui.click(fx, fy)
         return (fx, fy)
 
+    def _get_minimap_focus_coords(self, allow_live_detect=True):
+        """Punto seguro DENTRO del minimapa (arriba a la izquierda del cliente, bajo los botones) para calibrar sin tocar NPCs ni HUD."""
+        def _extract_mm_pt(vp_obj):
+            if not isinstance(vp_obj, dict):
+                return None
+            if vp_obj.get("minimap_focus"):
+                return (int(vp_obj["minimap_focus"][0]), int(vp_obj["minimap_focus"][1]))
+            if vp_obj.get("width", 0) >= 300 and vp_obj.get("height", 0) >= 200:
+                s = max(0.75, min(1.8, float(vp_obj["width"]) / 705.0))
+                return (
+                    int(vp_obj["left"] + round(52 * s)),
+                    int(vp_obj["top"] + round(58 * s)),
+                )
+            return None
+
+        pt = _extract_mm_pt(getattr(self, "_cv_game_viewport", None))
+        if pt is not None:
+            return pt
+        if allow_live_detect:
+            pt = _extract_mm_pt(self.detect_game_viewport_live())
+            if pt is not None:
+                return pt
+        win_box = self._get_auto_game_window_box()
+        if isinstance(win_box, dict) and win_box.get("width", 0) >= 300 and win_box.get("height", 0) >= 200:
+            s = max(0.75, min(1.8, float(win_box["width"]) / 705.0))
+            return (
+                int(win_box["left"] + round(52 * s)),
+                int(win_box["top"] + round(58 * s)),
+            )
+        return self._get_npc_safe_click_focus_coords(allow_live_detect=False)
+
+    def _click_minimap_focus_safe(self, relock=False, allow_live_detect=True):
+        """Enfoca MapleStory clicando dentro del minimapa para no tocar NPCs, notificaciones ni botones del recorrido."""
+        mx, my = self._get_minimap_focus_coords(allow_live_detect=allow_live_detect)
+        if relock:
+            self._click_and_relock(mx, my)
+        else:
+            pyautogui.moveTo(mx, my, duration=0.04)
+            time.sleep(0.03)
+            pyautogui.click(mx, my)
+        return (mx, my)
+
     def _detect_npc_dialog_in_game(self):
         if not CV_VISION or vision_cv is None or not hasattr(vision_cv, "detect_npc_dialog_cv"):
             return None
@@ -8565,8 +8612,8 @@ class MapleCastLiveBoardApp:
                 old_f = self.cfg.get("game_focus_coords")
                 drifted = (
                     not old_s or len(old_s) != 2
-                    or abs(int(old_s[0]) - abs_search[0]) > 12
-                    or abs(int(old_s[1]) - abs_search[1]) > 12
+                    or abs(int(old_s[0]) - abs_search[0]) > 6
+                    or abs(int(old_s[1]) - abs_search[1]) > 3
                     or not old_r or len(old_r) != 2
                     or abs(int(old_r[0]) - abs_result[0]) > 12
                     or abs(int(old_r[1]) - abs_result[1]) > 12
@@ -8588,6 +8635,53 @@ class MapleCastLiveBoardApp:
             return (abs_search, abs_result, abs_focus)
         except Exception:
             return None
+
+    def _recenter_world_map_search_live(self, search_x, search_y, save_if_drifted=True, img_override=None):
+        """Re-centra en vivo (región compacta ~320x240, ~4.5ms) el clic dentro de la banda blanca SEARCH."""
+        sx_in, sy_in = int(search_x), int(search_y)
+        if not CV_VISION or vision_cv is None:
+            return (sx_in, sy_in)
+        try:
+            left = max(0, sx_in - 160)
+            top = max(0, sy_in - 90)
+            if img_override is not None:
+                iw, ih = img_override.size
+                right = min(iw, sx_in + 160)
+                bottom = min(ih, sy_in + 150)
+                if (right - left) < 100 or (bottom - top) < 120:
+                    return (sx_in, sy_in)
+                roi = img_override.crop((left, top, right, bottom)).convert("RGB")
+            else:
+                with mss.MSS() as sct:
+                    shot = sct.grab({"left": left, "top": top, "width": 320, "height": 240})
+                    roi = Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")
+            det = vision_cv.detect_world_map_search_cv(roi)
+            if det is None or not det.get("search"):
+                return (sx_in, sy_in)
+            abs_sx = left + int(det["search"][0])
+            abs_sy = top + int(det["search"][1])
+            abs_rx = left + int(det["result"][0]) if det.get("result") else abs_sx
+            abs_ry = top + int(det["result"][1]) if det.get("result") else (abs_sy + 60)
+            if abs(abs_sx - sx_in) > 4 or abs(abs_sy - sy_in) > 2:
+                if save_if_drifted:
+                    updates = {"search_coords": [abs_sx, abs_sy]}
+                    old_r = self.cfg.get("result_coords")
+                    need_r = (
+                        det.get("has_results")
+                        or not old_r
+                        or len(old_r) != 2
+                        or abs(int(old_r[0]) - abs_rx) > 12
+                        or abs(int(old_r[1]) - abs_ry) > 12
+                    )
+                    if need_r:
+                        updates["result_coords"] = [abs_rx, abs_ry]
+                    self.save_config(updates)
+                    self.refresh_calibration_badge()
+                    self.log_event(f"🎯 SEARCH re-centrado en vivo: ({sx_in},{sy_in}) -> ({abs_sx},{abs_sy})")
+                return (abs_sx, abs_sy)
+            return (sx_in, sy_in)
+        except Exception:
+            return (sx_in, sy_in)
 
     def _is_world_map_search_open(self, img_override=None, search_coords_override=None):
         """Detecta si el panel SEARCH del World Map está abierto (firma de 3 bandas inmune a cielos blancos)."""
@@ -8640,7 +8734,7 @@ class MapleCastLiveBoardApp:
                 white_r = sum(1 for r, g, b in pxs if r > 220 and g > 220 and b > 220) / len(pxs)
                 return bool(avg_lum >= 195.0 and white_r >= 0.45)
 
-            in_stats = _band_stats(sy - 6, sy + 7)
+            in_stats = _band_stats(sy - 4, sy + 5)
             hdr_stats = _band_stats(sy - 28, sy - 16)
             bot_stats = _band_stats(sy + 90, sy + 104)
             if not in_stats or not hdr_stats or not bot_stats:
@@ -9614,6 +9708,8 @@ class MapleCastLiveBoardApp:
     def _clear_search_box(self, search_x, search_y, thorough=False):
         """Limpia la caja SEARCH clicando SIEMPRE en su centro (sin lupa, delete ni end)."""
         self._suppress_hotkey_until = time.time() + 1.0
+        pyautogui.moveTo(search_x, search_y, duration=0.05)
+        time.sleep(0.05)
         pyautogui.click(search_x, search_y)
         time.sleep(0.12)
         pydirectinput.keyDown("ctrl")
@@ -9625,6 +9721,8 @@ class MapleCastLiveBoardApp:
         pydirectinput.press("backspace")
         if thorough:
             time.sleep(0.04)
+            pyautogui.moveTo(search_x, search_y, duration=0.03)
+            time.sleep(0.03)
             pyautogui.click(search_x, search_y)
             time.sleep(0.06)
             pydirectinput.keyDown("ctrl")
@@ -10115,6 +10213,9 @@ class MapleCastLiveBoardApp:
             self.log_event(f"🛡️ World Map no se abrió para '{display_name}' -> abortando sin escribir en gameplay.")
             return False
 
+        # Re-centrado visual rápido (~4.5ms) para evitar clics bajos/desfasados dentro del cuadro SEARCH
+        search_x, search_y = self._recenter_world_map_search_live(search_x, search_y, save_if_drifted=True)
+
         # Intentar siempre primero el pegado rápido Ctrl+V; escritura directa solo como último recurso en este mapa
         metrics_tp = getattr(self, "_metrics", None)
         if metrics_tp is not None and metrics_tp.has_rule("clipboard_guard_map", map_key=display_name):
@@ -10158,6 +10259,10 @@ class MapleCastLiveBoardApp:
             self._prepare_clipboard_for_remote_paste(effective_term)
             self._click_game_focus_safe(relock=False)
             time.sleep(0.35)
+            if self._is_world_map_search_open():
+                located2 = self.auto_locate_world_map_search(save_if_drifted=True)
+                if located2 is not None:
+                    search_x, search_y = located2[0]
             self._clear_and_paste_search(search_x, search_y, text_to_copy=None, thorough_clear=True)
             found = self._wait_for_search_result_row(timeout=1.8)
             if found and getattr(self, "_verify_minimap_ocr_cache", True) and not self.stop_requested:

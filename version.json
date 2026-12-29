@@ -1,7 +1,7 @@
 {
-  "version": "1.2.15",
+  "version": "1.2.16",
   "released_at": "2026-12-29",
-  "notes": "Soni3Laws v1.2.15: candado de World Map en _clear_and_paste_search, elimina últimos Enter ciegos en confirmación de teleport/canal/Already-in-area, refresca hud_focus y limpia chat al inicio de cada ronda, y evita falsas pausas del Guardián ante diálogos NPC o Menú Escape.",
+  "notes": "Soni3Laws v1.2.16: centra con precisión la caja SEARCH en todas las escalas (detectando la barra gris 'All'), añade re-centrado en vivo y moveTo antes del clic en SEARCH, y realiza el clic inicial de auto-calibración dentro del minimapa para no tocar NPCs ni elementos del recorrido.",
   "files": [
     "app_live_board.py",
     "support_tools.py",
@@ -26,6 +26,6 @@
     "assets/town_buff_f6.png"
   ],
   "exe_file": "Soni3Laws.exe",
-  "exe_url": "https://github.com/Cares310/maplecast-updates/releases/download/v1.2.15/Soni3Laws.exe",
-  "exe_sha256": "f76460a5e4116f015f855368810709e478dd806ba5e922ea3a1feda177795e49"
+  "exe_url": "https://github.com/Cares310/maplecast-updates/releases/download/v1.2.16/Soni3Laws.exe",
+  "exe_sha256": "49596a40df994176bbdb8ffee3ff25c27642285174e0a3226aafadc58175ff18"
 }
