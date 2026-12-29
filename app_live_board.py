@@ -198,7 +198,7 @@ LIVE_REFRESH_INTERVAL_SEC = 15.0
 BRIDGE_STALE_SEC = 120.0
 BRIDGE_CMD_TTL_SEC = 180.0
 APP_NAME = "Soni3Laws"
-APP_VERSION = "1.2.14"
+APP_VERSION = "1.2.15"
 REQUIRED_USERSCRIPT_MIN_VER = (5, 6)
 PRIORITY_WATCH_ROUNDS = 2
 MAX_CONSECUTIVE_ABORTED_ROUNDS = 3
@@ -7669,6 +7669,9 @@ class MapleCastLiveBoardApp:
                 if modal is not None:
                     self._guardian_popup_streak = getattr(self, "_guardian_popup_streak", 0) + 1
                     if self._guardian_popup_streak >= 2:
+                        if self.dismiss_escape_menu_if_open(context="guardian") or self.dismiss_npc_dialog_if_open(context="guardian"):
+                            self._guardian_popup_streak = 0
+                            return None
                         if self._ai_is_active():
                             pil_bgr = Image.fromarray(bgr[:, :, ::-1])
                             ai_pop = self._handle_popup_with_ai(pil_bgr, ox, oy, context="guardian")
@@ -9640,6 +9643,9 @@ class MapleCastLiveBoardApp:
         time.sleep(0.05)
 
     def _clear_and_paste_search(self, search_x, search_y, text_to_copy=None, thorough_clear=False):
+        if not self._is_world_map_search_open():
+            self.log_event("🛡️ Candado SEARCH: World Map cerrado -> abortando pegado para no activar chat/hotkeys.")
+            return
         self._clear_search_box(search_x, search_y, thorough=thorough_clear)
         if text_to_copy is not None:
             self._copy_to_clipboard(text_to_copy)
@@ -9899,7 +9905,7 @@ class MapleCastLiveBoardApp:
             pass
 
     def _confirm_teleport_dialog_fast(self, initial_pos=None):
-        """Confirma 'Will you teleport to this map?' con Enter (hasta 2 intentos con espera real); clic solo si sigue abierto."""
+        """Confirma 'Will you teleport to this map?' con 1 Enter inicial y clics directos en OK (sin 2.º Enter ciego)."""
         if self.stop_requested:
             return False
         # Breve pausa para que MapleStory transfiera el foco del cuadro SEARCH al modal recién abierto
@@ -9911,15 +9917,17 @@ class MapleCastLiveBoardApp:
         pos2 = self.check_teleport_confirm_on_screen()
         if pos2 is None:
             return True
-        # 2.º intento con Enter (absorbe lag de Remote Desktop o animación del modal sin mover el mouse)
-        pydirectinput.press("enter")
+        # Si sigue abierto, clicar directamente OK (evita un 2.º Enter ciego que podría abrir el chat)
+        pyautogui.moveTo(pos2[0], pos2[1], duration=0.04)
+        time.sleep(0.03)
+        pyautogui.click(pos2[0], pos2[1])
         time.sleep(0.24)
         if self.stop_requested:
             return False
         pos3 = self.check_teleport_confirm_on_screen()
         if pos3 is None:
             return True
-        # Respaldo con mouse únicamente si el modal ignoró ambos Enter
+        # Respaldo con un último clic directo únicamente si el modal sigue visible
         click_pos = pos3 or initial_pos
         if click_pos is not None:
             pyautogui.moveTo(click_pos[0], click_pos[1], duration=0.04)
@@ -10317,9 +10325,11 @@ class MapleCastLiveBoardApp:
                     time.sleep(0.04)
                     pyautogui.click(already_pos[0], already_pos[1])
                     time.sleep(0.20)
-                    if not self.stop_requested and self.check_already_in_area_on_screen() is not None:
-                        pydirectinput.press("enter")
-                        time.sleep(0.15)
+                    if not self.stop_requested:
+                        already_pos2 = self.check_already_in_area_on_screen()
+                        if already_pos2 is not None:
+                            pyautogui.click(already_pos2[0], already_pos2[1])
+                            time.sleep(0.18)
                     if not self.stop_requested and self._is_world_map_search_open():
                         pydirectinput.press("esc")
                         time.sleep(0.20)
@@ -10471,9 +10481,10 @@ class MapleCastLiveBoardApp:
             if already_pos is not None and not self.stop_requested:
                 pyautogui.click(already_pos[0], already_pos[1])
                 time.sleep(0.18)
-                if self.check_already_in_area_on_screen() is not None:
-                    pydirectinput.press("enter")
-                    time.sleep(0.15)
+                already_pos2 = self.check_already_in_area_on_screen()
+                if already_pos2 is not None:
+                    pyautogui.click(already_pos2[0], already_pos2[1])
+                    time.sleep(0.18)
                 if self._is_world_map_search_open():
                     pydirectinput.press("esc")
                     time.sleep(0.20)
@@ -10922,23 +10933,18 @@ class MapleCastLiveBoardApp:
                     abs_y = scan_box["top"] + int(pos[1])
                     self._click_and_relock(abs_x, abs_y)
                     time.sleep(0.18)
-                if self.check_already_in_area_on_screen() is not None:
-                    pydirectinput.press("enter")
-                    time.sleep(0.15)
+                already_pos2 = self.check_already_in_area_on_screen()
+                if already_pos2 is not None:
+                    self._click_and_relock(already_pos2[0], already_pos2[1])
+                    time.sleep(0.18)
                 if self._is_world_map_search_open():
                     pydirectinput.press("esc")
                     time.sleep(0.20)
                 return "ALREADY_IN_AREA"
 
             if state == "TELEPORT_CONFIRM":
-                pydirectinput.press("enter")
-                time.sleep(0.30)
-                if pos is not None and not self.stop_requested:
-                    cp2 = self.check_teleport_confirm_on_screen()
-                    if cp2 is not None:
-                        pyautogui.click(cp2[0], cp2[1])
-                        time.sleep(0.10)
-                        pydirectinput.press("enter")
+                abs_pos = (scan_box["left"] + int(pos[0]), scan_box["top"] + int(pos[1])) if pos is not None else None
+                self._confirm_teleport_dialog_fast(initial_pos=abs_pos)
                 self.wait_for_screen_load(min_wait=0.8, max_wait=3.5, post_bright_wait=0.18)
                 return "RECOVERED_CONFIRM"
 
@@ -11300,7 +11306,11 @@ class MapleCastLiveBoardApp:
                 self._click_and_relock(cx, cy, double=True)
                 time.sleep(0.20)
             if not self.stop_requested and self.detect_active_channel_in_grid() is not None:
-                pydirectinput.press("enter")
+                if self._last_change_channel_btn is not None:
+                    cbx, cby = self._last_change_channel_btn
+                    self._click_and_relock(cbx, cby)
+                else:
+                    self._click_and_relock(cx, cy, double=True)
                 time.sleep(0.20)
             return (True, None)
 
@@ -11321,7 +11331,11 @@ class MapleCastLiveBoardApp:
                 self._click_and_relock(cbx, cby)
                 time.sleep(0.20)
         if not self.stop_requested and self.detect_active_channel_in_grid() is not None:
-            pydirectinput.press("enter")
+            if self._last_change_channel_btn is not None:
+                cbx, cby = self._last_change_channel_btn
+                self._click_and_relock(cbx, cby)
+            else:
+                self._click_and_relock(cx2, cy2, double=True)
             time.sleep(0.20)
         return (True, None)
 
@@ -11774,6 +11788,8 @@ class MapleCastLiveBoardApp:
                 self._map_brain.learn("town", "Ciudad (Town)", after_feat)
             self.update_memory_badge()
             self.log_event("🏠 Regreso a ciudad ejecutado (Tecla 1 -> Enter).")
+            if not self.stop_requested and not saw_dark:
+                self._dismiss_chat_input_if_stuck(context="return_town_instant")
             return True
         self.log_event("⚠️ No se confirmó llegada a ciudad (Tecla 1) -> no se sobrescribe memoria de ciudad.")
         if not self.stop_requested:
@@ -13351,6 +13367,12 @@ class MapleCastLiveBoardApp:
                     self.log_event(f"⚠️ Sin mapas disponibles para iniciar ronda #{self.round_counter}.")
                     self.set_status("⚠️ Sin mapas disponibles para recorrer.", "#FFB74D")
                 else:
+                    if not self.stop_requested:
+                        try:
+                            self.detect_game_viewport_live()
+                        except Exception:
+                            pass
+                        self._dismiss_chat_input_if_stuck(context="round_start")
                     if not self.stop_requested:
                         self.activate_passive_skill_if_needed(reason="game_start")
                     if not self.stop_requested and self._is_familiar_recharge_due():

@@ -1,7 +1,7 @@
 {
-  "version": "1.2.14",
+  "version": "1.2.15",
   "released_at": "2026-12-29",
-  "notes": "Soni3Laws v1.2.14: elimina Enter a ciegas en diálogos NPC/popups y sale del chat con clic seguro en el juego antes de reintentar | o W; blinda transiciones FSR->recorrido (asentamiento post-FSR, limpieza ante errores y margen de 25s en ciudad); corrige sincronización de portapapeles desde ciudad (rebote blur->focus y bloqueo de doble clic en último mapa anterior).",
+  "notes": "Soni3Laws v1.2.15: candado de World Map en _clear_and_paste_search, elimina últimos Enter ciegos en confirmación de teleport/canal/Already-in-area, refresca hud_focus y limpia chat al inicio de cada ronda, y evita falsas pausas del Guardián ante diálogos NPC o Menú Escape.",
   "files": [
     "app_live_board.py",
     "support_tools.py",
@@ -26,6 +26,6 @@
     "assets/town_buff_f6.png"
   ],
   "exe_file": "Soni3Laws.exe",
-  "exe_url": "https://github.com/Cares310/maplecast-updates/releases/download/v1.2.14/Soni3Laws.exe",
-  "exe_sha256": "d0b85f0160dad65743ad16fe568abcd2792d2601c5f9820bb8ede8b224678871"
+  "exe_url": "https://github.com/Cares310/maplecast-updates/releases/download/v1.2.15/Soni3Laws.exe",
+  "exe_sha256": "f76460a5e4116f015f855368810709e478dd806ba5e922ea3a1feda177795e49"
 }
