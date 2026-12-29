@@ -198,7 +198,7 @@ LIVE_REFRESH_INTERVAL_SEC = 15.0
 BRIDGE_STALE_SEC = 120.0
 BRIDGE_CMD_TTL_SEC = 180.0
 APP_NAME = "Soni3Laws"
-APP_VERSION = "1.2.13"
+APP_VERSION = "1.2.14"
 REQUIRED_USERSCRIPT_MIN_VER = (5, 6)
 PRIORITY_WATCH_ROUNDS = 2
 MAX_CONSECUTIVE_ABORTED_ROUNDS = 3
@@ -1747,6 +1747,8 @@ class MapleCastLiveBoardApp:
         self.entries_by_key = {}
         self.current_map_key = None
         self.current_map_label = None
+        self._last_teleported_map_key = ""
+        self._last_teleported_map_label = ""
         self.current_channel = None
         self.last_scan_time = 0.0
         self._entries_lock = threading.RLock()
@@ -6446,6 +6448,8 @@ class MapleCastLiveBoardApp:
         self._safe_ui(self._refresh_fsr_banner_ui)
         self.current_map_key = None
         self.current_map_label = None
+        self._last_teleported_map_key = ""
+        self._last_teleported_map_label = ""
         self.current_channel = None
         self.last_scan_time = 0.0
         self.update_memory_badge()
@@ -8489,26 +8493,28 @@ class MapleCastLiveBoardApp:
         if self.stop_requested:
             return True
 
-        # 2. Re-verificar (algunos avisos NPC solo tienen botón OK y requieren Enter)
+        # 2. Re-verificar y clicar directamente el botón cian OK / NEXT (SIN pulsar Enter a ciegas para no abrir el chat)
         found2 = self._detect_npc_dialog_in_game()
         if found2 is None:
             return True
-        pydirectinput.press("enter")
-        time.sleep(0.22)
-        if self.stop_requested:
-            return True
+        info2, box2 = found2
+        btn = info2.get("ok_btn") or info.get("ok_btn")
+        b_box = box2 if info2.get("ok_btn") else box
+        if btn is not None:
+            bx = int(b_box["left"] + btn[0])
+            by = int(b_box["top"] + btn[1])
+            self._click_and_relock(bx, by)
+            time.sleep(0.20)
+        return True
 
-        # 3. Último recurso: clicar directamente el botón cian OK / NEXT
-        found3 = self._detect_npc_dialog_in_game()
-        if found3 is not None:
-            info3, box3 = found3
-            btn = info3.get("ok_btn") or info.get("ok_btn")
-            b_box = box3 if info3.get("ok_btn") else box
-            if btn is not None:
-                bx = int(b_box["left"] + btn[0])
-                by = int(b_box["top"] + btn[1])
-                self._click_and_relock(bx, by)
-                time.sleep(0.20)
+    def _dismiss_chat_input_if_stuck(self, context="", relock=False):
+        """Sale del cuadro de chat activo en MapleStory haciendo clic seguro en el juego (HUD HP) antes de reintentar | o W."""
+        if self.stop_requested:
+            return False
+        self._click_game_focus_safe(relock=relock)
+        time.sleep(0.12)
+        if not self.stop_requested:
+            self.dismiss_escape_menu_if_open(context=f"{context}_chat_click")
         return True
 
     def auto_locate_world_map_search(self, save_if_drifted=True, img_override=None):
@@ -9665,18 +9671,29 @@ class MapleCastLiveBoardApp:
         time.sleep(0.55)
 
     def _prepare_clipboard_for_remote_paste(self, text):
-        """Copia al portapapeles local y da un breve pulso de foco a la app para que Chrome Remote Desktop sincronice."""
+        """Copia al portapapeles local y fuerza un ciclo blur -> focus real en Chrome Remote Desktop para sincronizar siempre."""
         self._copy_to_clipboard(text)
+        bounced = False
         try:
             if hasattr(ctypes, "windll"):
                 user32 = ctypes.windll.user32
                 hwnd = user32.GetParent(self.root.winfo_id()) or self.root.winfo_id()
                 if hwnd:
                     user32.SetForegroundWindow(hwnd)
+                    self._safe_ui(lambda: self.root.focus_force() if self.root.winfo_viewable() else None)
+                    time.sleep(0.06)
+                    if user32.GetForegroundWindow() != hwnd and self.root.winfo_viewable() and self.root.winfo_width() >= 220:
+                        rx = int(self.root.winfo_rootx())
+                        ry = int(self.root.winfo_rooty())
+                        # Clic en zona vacía de la barra superior de Soni3Laws para romper el bloqueo de foco de Windows
+                        # y forzar blur en CRD (así el siguiente clic en el juego dispara window.focus + sync de portapapeles).
+                        pyautogui.click(rx + 90, ry + 14)
+                        bounced = True
+            else:
+                self._safe_ui(lambda: self.root.focus_force() if self.root.winfo_viewable() else None)
         except Exception:
             pass
-        self._safe_ui(lambda: self.root.focus_force() if self.root.winfo_viewable() else None)
-        time.sleep(0.10)
+        time.sleep(0.15 if bounced else 0.10)
 
     def _capture_minimap_state(self):
         """Captura la pantalla UNA vez (enmascarando nuestras ventanas) y devuelve (feat_visual, nombre_ocr_minimapa)."""
@@ -9874,6 +9891,8 @@ class MapleCastLiveBoardApp:
             if not self.stop_requested:
                 self.dismiss_npc_dialog_if_open(context=context)
             if not self.stop_requested:
+                self._dismiss_chat_input_if_stuck(context=context)
+            if not self.stop_requested:
                 self._click_game_focus_safe(relock=False)
                 time.sleep(0.10)
         except Exception:
@@ -9969,6 +9988,14 @@ class MapleCastLiveBoardApp:
                 and is_name_match(read_txt, self.current_map_label, min_score=0.86)
             ):
                 return True
+            _last_tp_lbl = getattr(self, "_last_teleported_map_label", "")
+            _last_tp_key = getattr(self, "_last_teleported_map_key", "")
+            if (
+                _last_tp_lbl
+                and _last_tp_key not in ("", base_key)
+                and is_name_match(read_txt, _last_tp_lbl, min_score=0.86)
+            ):
+                return True
             if suf_t == "different" or suf_l == "different":
                 return True
             if map_suffix(target_label) and suf_l == "none" and suf_t == "none" and max(sc_t, sc_l) < 0.96:
@@ -9991,6 +10018,14 @@ class MapleCastLiveBoardApp:
                 self.current_map_label
                 and self.current_map_key not in ("", base_key)
                 and is_name_match(read_txt, self.current_map_label, min_score=0.86)
+            ):
+                return True
+            _last_tp_lbl = getattr(self, "_last_teleported_map_label", "")
+            _last_tp_key = getattr(self, "_last_teleported_map_key", "")
+            if (
+                _last_tp_lbl
+                and _last_tp_key not in ("", base_key)
+                and is_name_match(read_txt, _last_tp_lbl, min_score=0.86)
             ):
                 return True
             _st, suft = name_similarity(read_txt, target_term)
@@ -10026,7 +10061,7 @@ class MapleCastLiveBoardApp:
         wmap_k = self._get_keybind("_world_map_key_cache", "w")
         self._click_game_focus_safe(relock=False)
         if not self._is_world_map_search_open():
-            time.sleep(0.18)
+            time.sleep(0.28 if self.current_map_key == "town" else 0.18)
             pydirectinput.press(wmap_k)
             time.sleep(0.55)
             if not self._is_world_map_search_open() and not self.stop_requested:
@@ -10038,11 +10073,19 @@ class MapleCastLiveBoardApp:
                     time.sleep(0.18)
                     self.dismiss_escape_menu_if_open(context="open_world_map")
                     self.dismiss_npc_dialog_if_open(context="open_world_map")
-                    # Re-clicar solo si hay HUD HP seguro verificado (nunca barra de título del SO ni centro del mapa tras ESC)
+                    # Re-clicar solo si hay HUD HP o borde inferior HUD verificado (sale del chat activo sin tocar NPCs ni centro del mapa tras ESC)
                     vp_cached = getattr(self, "_cv_game_viewport", None)
-                    safe_pt = vp_cached.get("hud_focus") if isinstance(vp_cached, dict) else None
+                    safe_pt = None
+                    if isinstance(vp_cached, dict):
+                        if vp_cached.get("hud_focus"):
+                            safe_pt = (int(vp_cached["hud_focus"][0]), int(vp_cached["hud_focus"][1]))
+                        elif vp_cached.get("width", 0) >= 300 and vp_cached.get("height", 0) >= 200:
+                            safe_pt = (
+                                int(vp_cached["left"] + vp_cached["width"] * 0.48),
+                                int(vp_cached["top"] + vp_cached["height"] - max(18, int(vp_cached["height"] * 0.05))),
+                            )
                     if safe_pt is not None:
-                        pyautogui.click(int(safe_pt[0]), int(safe_pt[1]))
+                        pyautogui.click(safe_pt[0], safe_pt[1])
                     time.sleep(0.12)
                     pydirectinput.press(wmap_k)
                     time.sleep(0.55)
@@ -10234,6 +10277,28 @@ class MapleCastLiveBoardApp:
                             chosen_result_text = p_txt
                             chosen_result_rank = p_idx
                             search_text_verified = True
+                    elif not used_direct_type and _is_stale_paste(ocr_rows[0][0], effective_term, display_name):
+                        # Evitar doble clic sobre un resultado verde que visiblemente pertenece a otro mapa (ej. último mapa de la ronda anterior)
+                        _note_stale_clipboard()
+                        self.log_event(
+                            f"⚠️ Resultado SEARCH muestra '{ocr_rows[0][0]}' en vez de '{display_name}' -> escribiendo por teclado directo..."
+                        )
+                        self._type_search_directinput(search_x, search_y, effective_term)
+                        used_direct_type = True
+                        if not self._wait_for_search_result_row(timeout=1.8):
+                            attempt += 1
+                            continue
+                        res_x, res_y = self.find_search_result_coords(effective_term, display_name)
+                        ocr_rows2 = self._read_search_result_rows_fast(effective_term, display_name)
+                        if ocr_rows2:
+                            picked2 = rmem.pick_result_row(ocr_rows2, display_name, base_key)
+                            if picked2 is not None:
+                                p_idx2, p_txt2, _p_sc2 = picked2
+                                if 0 <= p_idx2 < len(ocr_rows2):
+                                    res_y = ocr_rows2[p_idx2][1]
+                                    chosen_result_text = p_txt2
+                                    chosen_result_rank = p_idx2
+                                    search_text_verified = True
             pyautogui.moveTo(res_x, res_y, duration=0.09)
             time.sleep(0.10)
             if attempt == 1:
@@ -10527,6 +10592,13 @@ class MapleCastLiveBoardApp:
                             and vision_cv.compare_minimap_features_cv(before_feat, after_feat) >= 0.90
                         ):
                             is_real_mismatch = True
+                        elif (
+                            ident["key"] == getattr(self, "_last_teleported_map_key", "")
+                            and ident["key"] not in ("", target_key)
+                            and ident["score"] >= 0.80
+                            and ident.get("margin", 0.0) >= 0.06
+                        ):
+                            is_real_mismatch = True
                         elif target_key in self._map_brain.maps and ident["score"] >= 0.86 and ident.get("margin", 0.0) >= 0.08:
                             if saw_dark and ident["key"] == self.current_map_key and before_feat is not None:
                                 try:
@@ -10617,6 +10689,9 @@ class MapleCastLiveBoardApp:
                         self.log_event(f"🛡 Aviso Sacred Power detectado -> buff defensivo ({def_key}) activado.")
                 except Exception:
                     pass
+        if loaded and not self.stop_requested:
+            self._last_teleported_map_key = base_key
+            self._last_teleported_map_label = display_name
         return loaded and not self.stop_requested
 
     # ------------------------------------------------------------------
@@ -10915,9 +10990,8 @@ class MapleCastLiveBoardApp:
                     abs_x = scan_box["left"] + int(pos[0])
                     abs_y = scan_box["top"] + int(pos[1])
                     self._click_and_relock(abs_x, abs_y)
-                    time.sleep(0.18)
-                pydirectinput.press("enter")
-                time.sleep(0.30)
+                    time.sleep(0.25)
+                # No pulsar Enter a ciegas en popups desconocidos: podría abrir el chat y bloquear W / | / Espacio
                 still_blocking = False
                 if self.check_escape_menu_on_screen() is not None:
                     self.dismiss_escape_menu_if_open(context=f"{context}_popup")
@@ -10930,8 +11004,7 @@ class MapleCastLiveBoardApp:
                     except Exception:
                         still_blocking = False
                 if still_blocking and not self.stop_requested:
-                    pydirectinput.press("esc")
-                    time.sleep(0.22)
+                    self._dismiss_chat_input_if_stuck(context=f"{context}_popup")
                 return "CLEARED_POPUP"
 
             if state == "GAMEPLAY" and save_on_unknown and self._ai_is_active():
@@ -11384,11 +11457,10 @@ class MapleCastLiveBoardApp:
                             continue
                         if diag == "GAMEPLAY" and cc_attempt < 3 and self._is_any_game_surface_visible():
                             self.log_event(
-                                f"⏳ Panel CHANNEL CHANGE no abrió aún (posible animación de skill/combate, intento {cc_attempt}/3) -> reintentando..."
+                                f"⏳ Panel CHANNEL CHANGE no abrió aún (posible chat activo o animación de skill/combate, intento {cc_attempt}/3) -> clic seguro en juego y reintentando..."
                             )
                             time.sleep(0.45)
-                            self._click_game_focus_safe(relock=True)
-                            time.sleep(0.08)
+                            self._dismiss_chat_input_if_stuck(context="channel_open", relock=True)
                             continue
                         if not self._is_any_game_surface_visible():
                             time.sleep(1.5)
@@ -11704,6 +11776,8 @@ class MapleCastLiveBoardApp:
             self.log_event("🏠 Regreso a ciudad ejecutado (Tecla 1 -> Enter).")
             return True
         self.log_event("⚠️ No se confirmó llegada a ciudad (Tecla 1) -> no se sobrescribe memoria de ciudad.")
+        if not self.stop_requested:
+            self._dismiss_chat_input_if_stuck(context="return_town_fail")
         return False
 
     # ------------------------------------------------------------------
@@ -12568,6 +12642,18 @@ class MapleCastLiveBoardApp:
             self.set_status(f"⚠️ FSR no entró en CD en {ent.label} (Ch {ch}) — sin confirmar en web", "#FFB74D")
             return "NOT_CAST"
 
+        def _settle_after_fsr_cast():
+            # Dar tiempo a que termine la animación de Fire Starter Ring antes del siguiente canal/mapa/ciudad
+            time.sleep(0.65)
+            if self.stop_requested:
+                return
+            try:
+                self.revive_if_dead()
+                self.dismiss_escape_menu_if_open(context="post_fsr")
+                self.dismiss_npc_dialog_if_open(context="post_fsr")
+            except Exception:
+                pass
+
         if confirmed_by_burning10:
             self._fsr_done_this_round.add((ent.key, int(ch)))
             self.queue_web_click_fsr(ent.label, ent.key, ch)
@@ -12587,6 +12673,7 @@ class MapleCastLiveBoardApp:
                 f"🔥 FSR confirmado por banner 'Burning Stage 10' (Skip CD) en {ent.label} (Ch {ch}) -> pulsando ✓ +FSR en la web."
             )
             self.set_status(f"🔥 FSR listo (Skip CD) en {ent.label} (Ch {ch}) -> confirmando ✓ +FSR en web...", "#FB923C")
+            _settle_after_fsr_cast()
             return "CAST"
 
         self._last_fsr_cast_ts = time.time()
@@ -12602,6 +12689,7 @@ class MapleCastLiveBoardApp:
             self._notify_discord("🔥 FSR Completado", f"Casteado FSR (Tecla `{fsr_lbl}`) en **{ent.label}** · **Ch {ch}**.", color=0xFB923C)
         self.log_event(f"🔥 FSR casteado (Tecla {fsr_lbl}) en {ent.label} (Ch {ch}) -> pulsando ✓ +FSR en la web.")
         self.set_status(f"🔥 FSR listo en {ent.label} (Ch {ch}) -> confirmando ✓ +FSR en web...", "#FB923C")
+        _settle_after_fsr_cast()
         return "CAST"
 
     def _run_end_of_round_fsr_pass(self, context="end_of_round", skip_keys=None):
@@ -12663,6 +12751,7 @@ class MapleCastLiveBoardApp:
                     self.update_memory_badge()
             if not ok_map:
                 self._town_fsr_fail_until[(ent.key, ch_v)] = time.time() + 60.0
+                self._reset_game_screen_clean(context="fsr_error")
                 self._play_error_alarm("map")
                 reason_tp = getattr(self, "_last_teleport_error", "") or f"No se pudo completar el teleport ({search_term})."
                 self.log_event(f"🚨 No se pudo llegar a {ent.label} para FSR {lbl}.")
@@ -12686,6 +12775,7 @@ class MapleCastLiveBoardApp:
                     res_ch = self.navigate_and_cast_channel(ch_v, force_strict_verify=True, force_frenzy_confirm=True)
             if res_ch is not True:
                 self._town_fsr_fail_until[(ent.key, ch_v)] = time.time() + 60.0
+                self._reset_game_screen_clean(context="fsr_error")
                 self._play_error_alarm("channel")
                 reason_ch = getattr(self, "_last_channel_error", "") or f"No se pudo cambiar/castear en CH. {ch_v} (resultado: {res_ch})."
                 self.log_event(f"🚨 No se pudo castear {ent.label} (Ch {ch_v}) para FSR {lbl}.")
@@ -12716,7 +12806,7 @@ class MapleCastLiveBoardApp:
 
     def _check_and_handle_town_fsr(self, rem_sec=999):
         """Estando en ciudad esperando próxima ronda, si aparece un FSR listo va a darlo y regresa a ciudad."""
-        if not getattr(self, "_auto_fsr_cache", False) or self.stop_requested or rem_sec <= 5:
+        if not getattr(self, "_auto_fsr_cache", False) or self.stop_requested or rem_sec <= 25:
             return False
 
         now = time.time()
@@ -12764,7 +12854,10 @@ class MapleCastLiveBoardApp:
 
         handled = self._run_end_of_round_fsr_pass(context="town_wait", skip_keys=skip_keys)
         if (handled > 0 or (was_in_town and self.current_map_key != "town")) and not self.stop_requested:
-            self.return_to_town_key1()
+            time.sleep(0.45)
+            ok_ret = self.return_to_town_key1()
+            if not ok_ret and not self.stop_requested:
+                self._reset_game_screen_clean(context="town_fsr_return_fail")
             self.log_event("🏠 FSR desde ciudad completado -> de vuelta en ciudad esperando próxima ronda.")
             return True
         return False

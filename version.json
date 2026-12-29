@@ -1,7 +1,7 @@
 {
-  "version": "1.2.13",
-  "released_at": "2026-12-28",
-  "notes": "Soni3Laws v1.2.13: doble casteo garantizado de Frenzy (pulsa Espacio/frenzy_k siempre 2 veces en cada mapa/canal) conservando guardias de muerte/ciudad, cierre de menús/NPC, re-enfoque seguro y detección de fallo visual.",
+  "version": "1.2.14",
+  "released_at": "2026-12-29",
+  "notes": "Soni3Laws v1.2.14: elimina Enter a ciegas en diálogos NPC/popups y sale del chat con clic seguro en el juego antes de reintentar | o W; blinda transiciones FSR->recorrido (asentamiento post-FSR, limpieza ante errores y margen de 25s en ciudad); corrige sincronización de portapapeles desde ciudad (rebote blur->focus y bloqueo de doble clic en último mapa anterior).",
   "files": [
     "app_live_board.py",
     "support_tools.py",
@@ -26,6 +26,6 @@
     "assets/town_buff_f6.png"
   ],
   "exe_file": "Soni3Laws.exe",
-  "exe_url": "https://github.com/Cares310/maplecast-updates/releases/download/v1.2.13/Soni3Laws.exe",
-  "exe_sha256": "e64d0ba60bcd841bf908544681ef1c54a6cba3d1548fd11b995c2ae11965458a"
+  "exe_url": "https://github.com/Cares310/maplecast-updates/releases/download/v1.2.14/Soni3Laws.exe",
+  "exe_sha256": "d0b85f0160dad65743ad16fe568abcd2792d2601c5f9820bb8ede8b224678871"
 }
