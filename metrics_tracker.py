@@ -50,8 +50,20 @@ class SessionMetricsTracker:
         self.lifetime = self._empty_lifetime()
         self._persisted_events = []
         self.learned_rules = {}
+        self._telemetry_sink = None
         self._load_history()
         self.reset()
+
+    def set_telemetry_sink(self, sink):
+        self._telemetry_sink = sink
+
+    def _emit_telemetry(self, payload):
+        sink = getattr(self, "_telemetry_sink", None)
+        if sink is not None:
+            try:
+                sink(payload)
+            except Exception:
+                pass
 
     @staticmethod
     def _today_str():
@@ -247,6 +259,15 @@ class SessionMetricsTracker:
                 self.lifetime["today_rounds"] += 1
                 self.lifetime["total_rounds"] += 1
             self._save_history_locked()
+            round_ev = {
+                "kind": "round_end",
+                "title": f"Ronda #{int(round_num) if round_num is not None else max(1, self.rounds_started)}",
+                "duration_sec": dur,
+                "ok": not is_aborted,
+                "resolved": not is_aborted,
+                "meta": {"maps": max(0, int(maps_visited or 0)), "channels": max(0, int(channels_cast or 0)), "errors": err_n, "recovered": rec_n, "aborted": is_aborted},
+            }
+        self._emit_telemetry(round_ev)
 
     def record_town_wait(self, seconds):
         with self._lock:
@@ -298,6 +319,17 @@ class SessionMetricsTracker:
                     row["errors"] += 1
                     row["total_sec"] += dur
                     row["last_status"] = "Error Canal"
+            ch_ev = {
+                "kind": "channel_ok" if ok else "channel_error",
+                "title": f"{label or map_key} CH.{channel if channel is not None else '?'}",
+                "map_key": self._norm_key(map_key or label),
+                "map_label": str(label or ""),
+                "channel": channel,
+                "duration_sec": dur,
+                "ok": bool(ok),
+                "resolved": bool(ok),
+            }
+        self._emit_telemetry(ch_ev)
 
     def record_map_recovered(self, map_key):
         with self._lock:
@@ -329,6 +361,15 @@ class SessionMetricsTracker:
                 self.fsr_skipped_cd += 1
             elif event_kind == "web_ack":
                 self.fsr_web_confirmed += 1
+        if event_kind == "cast":
+            self._emit_telemetry({
+                "kind": "fsr_ok",
+                "title": f"FSR {label or map_key or ''}".strip(),
+                "map_key": self._norm_key(map_key or label),
+                "map_label": str(label or ""),
+                "ok": True,
+                "resolved": True,
+            })
 
     def record_frenzy(self, recast=False):
         with self._lock:
@@ -478,6 +519,7 @@ class SessionMetricsTracker:
         channel=None,
         resolved=True,
         rule_learned="",
+        emit_telemetry=True,
     ):
         """Registra un incidente con su causa, solución aplicada y evalúa auto-aprendizaje."""
         with self._lock:
@@ -524,7 +566,20 @@ class SessionMetricsTracker:
                 if resolved:
                     bd["resolved"] += 1
             self._save_history_locked()
-            return ev
+        if emit_telemetry:
+            self._emit_telemetry({
+                "kind": ev["kind"],
+                "title": ev["title"],
+                "cause": ev["cause"],
+                "solution": ev["solution"],
+                "map_key": ev["map_key"],
+                "map_label": ev["map_label"],
+                "channel": ev["channel"],
+                "ok": False if ev["kind"] not in ("map_recovered",) else True,
+                "resolved": ev["resolved"],
+                "ts": ev["ts"],
+            })
+        return ev
 
     def has_rule(self, rule_type, map_key="", channel=None):
         with self._lock:

@@ -6,6 +6,8 @@ publish_config.json
 learned_maps.json
 map_route_memory.json
 metrics_history.json
+telemetry_outbox.jsonl
+telemetry_hub/data/
 live_board.log
 generar_licencia.py
 issued_licenses.log

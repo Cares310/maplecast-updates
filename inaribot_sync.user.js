@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         InariBot to Soni3Laws Live Bridge
 // @namespace    http://tampermonkey.net/
-// @version      5.8
+// @version      5.9
 // @description  Extrae en tiempo real regiones, mapas (incl. Burning y etiquetas <Main Process 1> sin escapar), canales (CH.1-31), solicitudes FSR (priorizando ChXX explícito), alertas rojas/quejas, SOS y separación estricta por cuenta/worker (incl. workers vacíos/PAUSED como SALUS 0 maps · 0 ch) desde inaribot.io/worker y pulsa automáticamente ✓ +FSR (.fsr-row .fa) de forma instantánea (long-poll) SOLO dentro de la sección del worker correspondiente.
 // @author       MaxiV Studio
 // @updateURL    https://raw.githubusercontent.com/Cares310/maplecast-updates/main/inaribot_sync.user.js
@@ -21,6 +21,15 @@
     const COMMANDS_URL = "http://127.0.0.1:8766/api/live-board/commands";
     const COMMAND_ACK_URL = "http://127.0.0.1:8766/api/live-board/command-ack";
     const LEGACY_SYNC_URL = "http://127.0.0.1:8765/api/sync";
+    const HUB_INARI_URL = "http://127.0.0.1:8770/api/inari/ingest";
+
+    function isAdminPage() {
+        try {
+            return String(window.location.pathname || "").toLowerCase().startsWith("/admin");
+        } catch (_e) {
+            return false;
+        }
+    }
 
     let lastSig = "";
     let lastSentAt = 0;
@@ -610,7 +619,7 @@
         const primary = workers.find(w => w.maps.length > 0) || workers[0];
 
         return {
-            source: "inaribot_dom_v5.8",
+            source: "inaribot_dom_v5.9",
             timestamp: Date.now(),
             worker: primary.name,
             maps: primary.maps,
@@ -1079,30 +1088,196 @@
         debounceTimer = setTimeout(() => sendSync(false), 250);
     }
 
-    const observer = new MutationObserver(() => {
-        scheduleSync();
-        pollBridgeCommandsThrottled();
-    });
-    observer.observe(document.body, {
-        childList: true,
-        subtree: true,
-        characterData: true,
-        attributes: true,
-        attributeFilter: ["class", "style"],
-    });
+    function startAdminTelemetryBridge() {
+        let lastAdminSig = "";
+        let lastAdminSentAt = 0;
 
-    if (typeof document.addEventListener === "function") {
-        document.addEventListener("visibilitychange", () => {
-            if (!document.hidden) pollBridgeCommands();
+        function postAdmin(payload) {
+            postJson(
+                HUB_INARI_URL,
+                JSON.stringify(payload),
+                function() {
+                    showBadge("🟢 Soni3Laws Hub conectado (Inari Admin)", "#69F0AE");
+                },
+                function() {
+                    showBadge("🟡 Soni3Laws Hub apagado (abre iniciar_telemetry_hub.bat)", "#FFD54F");
+                }
+            );
+        }
+
+        function detectAdminSection() {
+            const active = document.querySelector("nav a.active, aside a.active, [aria-current='page'], button.active");
+            const txt = (active && active.textContent ? active.textContent : "").trim();
+            if (txt) return txt.slice(0, 48);
+            const h = document.querySelector("main h1, main h2, h1, h2");
+            return (h && h.textContent ? h.textContent.trim().slice(0, 48) : "admin");
+        }
+
+        function detectActiveWorkerFilter() {
+            const btns = Array.from(document.querySelectorAll("button, [role='tab']"));
+            for (const b of btns) {
+                const t = (b.textContent || "").trim();
+                if ((t === "Inti" || t === "Salus") && (b.getAttribute("aria-pressed") === "true" || /active|selected|bg-indigo|border-indigo/i.test(String(b.className || "")))) {
+                    return t;
+                }
+            }
+            return "";
+        }
+
+        function scrapeAdminDom() {
+            const page = detectAdminSection();
+            const worker = detectActiveWorkerFilter();
+            const afk_cards = {};
+            const cardEls = Array.from(document.querySelectorAll("div")).filter(el => {
+                const kids = el.children;
+                if (!kids || kids.length < 2 || kids.length > 3) return false;
+                const t0 = (kids[0].textContent || "").trim();
+                const t1 = (kids[1].textContent || "").trim();
+                return /^(AFK today|24h AFK|AFK sessions|Retaps today|24h retaps)$/i.test(t0) && t1.length > 0 && t1.length <= 24;
+            });
+            for (const c of cardEls) {
+                const k = (c.children[0].textContent || "").trim();
+                const v = (c.children[1].textContent || "").trim();
+                afk_cards[k] = v;
+            }
+
+            const shift_rows = [];
+            const table_rows = [];
+            const tables = Array.from(document.querySelectorAll("table"));
+            for (const tbl of tables) {
+                const headers = Array.from(tbl.querySelectorAll("thead th, tr:first-child th")).map(th => (th.textContent || "").replace(/\s+/g, " ").trim());
+                const trs = Array.from(tbl.querySelectorAll("tbody tr")).slice(0, 120);
+                for (const tr of trs) {
+                    const cells = Array.from(tr.querySelectorAll("td")).map(td => (td.textContent || "").replace(/\s+/g, " ").trim());
+                    if (!cells.length) continue;
+                    const firstLow = (cells[0] || "").toLowerCase();
+                    if (/^(morning|afternoon|evening|late night|overnight)\b/.test(firstLow)) {
+                        shift_rows.push({ headers, cells });
+                    } else {
+                        table_rows.push({ headers, cells });
+                    }
+                }
+            }
+
+            const payload = {
+                page,
+                worker,
+                endpoint: window.location.href,
+                source: "inaribot_admin_dom_v5.9",
+                afk_cards,
+                shift_rows,
+                table_rows,
+                ts: Date.now() / 1000,
+            };
+            const sig = JSON.stringify({ page, worker, afk_cards, sr: shift_rows.length, tr: table_rows.slice(0, 20) });
+            const now = Date.now();
+            if (sig !== lastAdminSig || (now - lastAdminSentAt) >= 20000) {
+                lastAdminSig = sig;
+                lastAdminSentAt = now;
+                postAdmin(payload);
+            }
+        }
+
+        function isInterestingAdminUrl(url) {
+            const u = String(url || "").toLowerCase();
+            return /(admin|worker|afk|retap|recast|mistake|shift|audit|report|session|log|stat)/.test(u) && !/127\.0\.0\.1|localhost/.test(u);
+        }
+
+        // Interceptación pasiva de solo lectura sobre fetch()
+        try {
+            const origFetch = window.fetch;
+            if (typeof origFetch === "function") {
+                window.fetch = function() {
+                    const args = arguments;
+                    const reqUrl = typeof args[0] === "string" ? args[0] : (args[0] && args[0].url ? args[0].url : "");
+                    return origFetch.apply(this, args).then(resp => {
+                        try {
+                            if (resp && resp.ok && isInterestingAdminUrl(reqUrl)) {
+                                const ct = String(resp.headers.get("content-type") || "");
+                                if (ct.includes("application/json")) {
+                                    resp.clone().json().then(data => {
+                                        postAdmin({
+                                            page: detectAdminSection(),
+                                            worker: detectActiveWorkerFilter(),
+                                            endpoint: reqUrl,
+                                            source: "inaribot_admin_fetch_v5.9",
+                                            raw_json: data,
+                                            ts: Date.now() / 1000,
+                                        });
+                                    }).catch(() => {});
+                                }
+                            }
+                        } catch (_e) {}
+                        return resp;
+                    });
+                };
+            }
+        } catch (_e) {}
+
+        // Interceptación pasiva de solo lectura sobre XMLHttpRequest
+        try {
+            const origOpen = XMLHttpRequest.prototype.open;
+            const origSend = XMLHttpRequest.prototype.send;
+            XMLHttpRequest.prototype.open = function(method, url) {
+                this.__s3lUrl = url;
+                return origOpen.apply(this, arguments);
+            };
+            XMLHttpRequest.prototype.send = function() {
+                this.addEventListener("load", () => {
+                    try {
+                        if (this.status >= 200 && this.status < 300 && isInterestingAdminUrl(this.__s3lUrl)) {
+                            const ct = String(this.getResponseHeader("content-type") || "");
+                            if (ct.includes("application/json") && this.responseText) {
+                                const data = JSON.parse(this.responseText);
+                                postAdmin({
+                                    page: detectAdminSection(),
+                                    worker: detectActiveWorkerFilter(),
+                                    endpoint: String(this.__s3lUrl || ""),
+                                    source: "inaribot_admin_xhr_v5.9",
+                                    raw_json: data,
+                                    ts: Date.now() / 1000,
+                                });
+                            }
+                        }
+                    } catch (_e) {}
+                });
+                return origSend.apply(this, arguments);
+            };
+        } catch (_e) {}
+
+        setTimeout(scrapeAdminDom, 1500);
+        setInterval(scrapeAdminDom, 8000);
+        console.log("[Soni3Laws Live Bridge v5.9] Modo Admin activo -> 127.0.0.1:8770/api/inari/ingest");
+    }
+
+    if (isAdminPage()) {
+        startAdminTelemetryBridge();
+    } else {
+        const observer = new MutationObserver(() => {
+            scheduleSync();
+            pollBridgeCommandsThrottled();
         });
-    }
-    if (typeof window.addEventListener === "function") {
-        window.addEventListener("focus", () => pollBridgeCommands());
-    }
+        observer.observe(document.body, {
+            childList: true,
+            subtree: true,
+            characterData: true,
+            attributes: true,
+            attributeFilter: ["class", "style"],
+        });
 
-    setInterval(() => sendSync(false), 2500);
-    setInterval(pollBridgeCommands, 1500);
-    startCommandLongPoll();
-    setTimeout(() => sendSync(true), 800);
-    console.log("[Soni3Laws Live Bridge v5.8] Listo en inaribot.io/worker -> 127.0.0.1:8766 (long-poll instantáneo + FSR .fsr-row .fa)");
+        if (typeof document.addEventListener === "function") {
+            document.addEventListener("visibilitychange", () => {
+                if (!document.hidden) pollBridgeCommands();
+            });
+        }
+        if (typeof window.addEventListener === "function") {
+            window.addEventListener("focus", () => pollBridgeCommands());
+        }
+
+        setInterval(() => sendSync(false), 2500);
+        setInterval(pollBridgeCommands, 1500);
+        startCommandLongPoll();
+        setTimeout(() => sendSync(true), 800);
+        console.log("[Soni3Laws Live Bridge v5.9] Listo en inaribot.io/worker -> 127.0.0.1:8766 (long-poll instantáneo + FSR .fsr-row .fa)");
+    }
 })();
