@@ -1,7 +1,7 @@
 {
-  "version": "1.2.23",
+  "version": "1.2.24",
   "released_at": "2026-12-30",
-  "notes": "Soni3Laws v1.2.23: corrige falsos positivos de desconexion (LOGIN_SCREEN) en mapas brillantes con tonos cian/naranja como Blooming Spring 1 mediante veto por HUD real in-game (barra HP/MP, Familiar, buff F6) y confirmacion de 2 frames (0.45s) antes de activar reconexion.",
+  "notes": "Soni3Laws v1.2.24: corrige falso aborto 'World Map no se abrio' en mapas como Mirror-touched Sea 2 (Hotel Arcus) usando confirmacion OpenCV directa, calibra umbrales de tp_sec (slow>=7.5s, lag>=9.5s) y elimina ruido forense en encadenamientos skipped_cc=true y cast_diff altos.",
   "files": [
     "app_live_board.py",
     "support_tools.py",
@@ -28,6 +28,6 @@
     "assets/geardock_icon.png"
   ],
   "exe_file": "Soni3Laws.exe",
-  "exe_url": "https://github.com/Cares310/maplecast-updates/releases/download/v1.2.23/Soni3Laws.exe",
-  "exe_sha256": "f1c9be3d9aa8cc13571d77bdf16c6c6c35cf9d3156a319af0be27c4485003567"
+  "exe_url": "https://github.com/Cares310/maplecast-updates/releases/download/v1.2.24/Soni3Laws.exe",
+  "exe_sha256": "06d25cbf1e18be51b562e5f05ceaea7e7bbf2ea92b9c9f6aed2730de8644a362"
 }

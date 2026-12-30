@@ -83,9 +83,9 @@ def classify_game_status(cpu_pct=None, ram_pct=None, avg_ch_sec=0.0, avg_tp_sec=
     ram_v = float(ram_pct) if ram_pct is not None else 0.0
     ch_v = float(avg_ch_sec or 0.0)
     tp_v = float(avg_tp_sec or 0.0)
-    if cpu_v >= 90.0 or ram_v >= 92.0 or ch_v >= 9.5 or tp_v >= 7.0:
+    if cpu_v >= 90.0 or ram_v >= 92.0 or ch_v >= 9.5 or tp_v >= 9.5:
         return "lag"
-    if cpu_v >= 75.0 or ram_v >= 85.0 or ch_v >= 7.8 or tp_v >= 5.2:
+    if cpu_v >= 75.0 or ram_v >= 85.0 or ch_v >= 7.8 or tp_v >= 7.5:
         return "slow"
     return "ok"
 

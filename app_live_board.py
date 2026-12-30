@@ -205,7 +205,7 @@ LIVE_REFRESH_INTERVAL_SEC = 15.0
 BRIDGE_STALE_SEC = 120.0
 BRIDGE_CMD_TTL_SEC = 180.0
 APP_NAME = "Soni3Laws"
-APP_VERSION = "1.2.23"
+APP_VERSION = "1.2.24"
 REQUIRED_USERSCRIPT_MIN_VER = (5, 6)
 PRIORITY_WATCH_ROUNDS = 2
 MAX_CONSECUTIVE_ABORTED_ROUNDS = 3
@@ -10471,6 +10471,7 @@ class MapleCastLiveBoardApp:
             self._click_town_empty_space_safe(relock=False)
         else:
             self._click_game_focus_safe(relock=False)
+        cv_located_wmap = False
         if not self._is_world_map_search_open():
             time.sleep(0.28 if self.current_map_key == "town" else 0.18)
             pydirectinput.press(wmap_k)
@@ -10479,6 +10480,7 @@ class MapleCastLiveBoardApp:
                 located = self.auto_locate_world_map_search(save_if_drifted=True)
                 if located is not None:
                     search_x, search_y = located[0]
+                    cv_located_wmap = True
                 else:
                     pydirectinput.press("esc")
                     time.sleep(0.18)
@@ -10509,16 +10511,25 @@ class MapleCastLiveBoardApp:
                         located = self.auto_locate_world_map_search(save_if_drifted=True)
                         if located is not None:
                             search_x, search_y = located[0]
+                            cv_located_wmap = True
         else:
+            cv_located_wmap = True
             time.sleep(0.32)
             if "search_coords" not in self.cfg or "result_coords" not in self.cfg:
                 located = self.auto_locate_world_map_search(save_if_drifted=True)
                 if located is not None:
                     search_x, search_y = located[0]
+                    cv_located_wmap = True
         if self.stop_requested:
             return False
 
-        if not self._is_world_map_search_open():
+        if not cv_located_wmap and not self._is_world_map_search_open(search_coords_override=(search_x, search_y)):
+            located_fb = self.auto_locate_world_map_search(save_if_drifted=True)
+            if located_fb is not None:
+                search_x, search_y = located_fb[0]
+                cv_located_wmap = True
+
+        if not cv_located_wmap and not self._is_world_map_search_open(search_coords_override=(search_x, search_y)):
             self._last_teleport_error = f"World Map no se abrió para '{display_name}'."
             self.log_event(f"🛡️ World Map no se abrió para '{display_name}' -> abortando sin escribir en gameplay.")
             return False
