@@ -185,6 +185,9 @@ class SessionMetricsTracker:
 
             self.teleport_times = collections.deque(maxlen=80)
             self.channel_times = collections.deque(maxlen=80)
+            self.cc_open_ms_times = collections.deque(maxlen=80)
+            self.cc_switch_times = collections.deque(maxlen=80)
+            self.stream_frozen_count = 0
             self.per_map = {}
             self.recent_events = collections.deque(list(getattr(self, "_persisted_events", ()) or ()), maxlen=100)
             self.error_breakdown = {}
@@ -291,7 +294,15 @@ class SessionMetricsTracker:
                     row["total_sec"] += dur
                     row["last_status"] = "Error Mapa"
 
-    def record_channel(self, map_key, label, ok, elapsed_sec=0.0, channel=None):
+    @staticmethod
+    def percentile(vals, p):
+        arr = sorted(float(x) for x in (vals or ()) if x is not None and float(x) > 0)
+        if not arr:
+            return 0.0
+        idx = int(round((max(0.0, min(100.0, float(p))) / 100.0) * (len(arr) - 1)))
+        return arr[idx]
+
+    def record_channel(self, map_key, label, ok, elapsed_sec=0.0, channel=None, meta=None):
         with self._lock:
             dur = max(0.0, float(elapsed_sec or 0.0))
             row = self._ensure_map_locked(map_key, label)
@@ -328,6 +339,16 @@ class SessionMetricsTracker:
                 "ok": bool(ok),
                 "resolved": bool(ok),
             }
+            if isinstance(meta, dict):
+                clean_meta = {k: v for k, v in meta.items() if v is not None}
+                if clean_meta:
+                    ch_ev["verify_meta"] = clean_meta
+                if clean_meta.get("cc_open_ms") is not None and float(clean_meta["cc_open_ms"]) > 0:
+                    self.cc_open_ms_times.append(float(clean_meta["cc_open_ms"]))
+                if clean_meta.get("cc_switch_sec") is not None and float(clean_meta["cc_switch_sec"]) > 0:
+                    self.cc_switch_times.append(float(clean_meta["cc_switch_sec"]))
+                if clean_meta.get("stream_frozen") is True:
+                    self.stream_frozen_count += 1
         self._emit_telemetry(ch_ev)
 
     def record_map_recovered(self, map_key):

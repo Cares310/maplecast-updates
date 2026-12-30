@@ -1,7 +1,7 @@
 {
-  "version": "1.2.20",
-  "released_at": "2026-12-29",
-  "notes": "Soni3Laws v1.2.20: agrega descanso automático en Geardock (Slumbering Kronos) tras volver a ciudad con tecla 1 (espera 5s, busca el icono en toda la pantalla o pulsa U si no está visible, y hace clic en su centro) y clics visuales en espacio vacío dentro de ciudad para evitar NPCs, portales o baúl.",
+  "version": "1.2.21",
+  "released_at": "2026-12-30",
+  "notes": "Soni3Laws v1.2.21: telemetria de impacto cero para juego y escritorio remoto (cc_open_ms, cc_switch_sec, cc_attempts, saw_dark, stream_frozen, tp_sec, p50/p95, remote_status), ping de red + CPU/RAM, verify_meta forense en cada casteo y hardening de Firebase Cloud Hub.",
   "files": [
     "app_live_board.py",
     "support_tools.py",
@@ -28,6 +28,6 @@
     "assets/geardock_icon.png"
   ],
   "exe_file": "Soni3Laws.exe",
-  "exe_url": "https://github.com/Cares310/maplecast-updates/releases/download/v1.2.20/Soni3Laws.exe",
-  "exe_sha256": "fd31e63387d4b38176de1f9fff11b1e591af0c0ab87f7b1d5c8cf0656313de4a"
+  "exe_url": "https://github.com/Cares310/maplecast-updates/releases/download/v1.2.21/Soni3Laws.exe",
+  "exe_sha256": "e67ecd676465fe8384d16dc5ecb3cf8ee606cfdb3f2eca3e9eca4660b2aa7534"
 }

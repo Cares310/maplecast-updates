@@ -8,12 +8,15 @@ Envía eventos y heartbeats en un hilo secundario con cola offline persistente
 """
 
 import base64
+import ctypes
 import io
 import json
 import os
 import re
+import socket
 import threading
 import time
+import uuid
 
 try:
     import requests
@@ -42,6 +45,118 @@ def _sanitize_doc_id(raw, fallback="pc"):
     s = re.sub(r"[^a-zA-Z0-9_-]", "_", str(raw or "").strip())
     s = re.sub(r"_+", "_", s).strip("_")[:100]
     return s or fallback
+
+
+def measure_net_ping_ms(hosts=(("1.1.1.1", 443), ("8.8.8.8", 443)), timeout=2.0):
+    """Mide latencia TCP real (RTT en ms). Devuelve -1 si hay timeout o caída."""
+    for host, port in hosts:
+        sock = None
+        t0 = time.monotonic()
+        try:
+            sock = socket.create_connection((host, port), timeout=timeout)
+            ms = int(round((time.monotonic() - t0) * 1000.0))
+            return max(1, ms)
+        except Exception:
+            continue
+        finally:
+            if sock is not None:
+                try:
+                    sock.close()
+                except Exception:
+                    pass
+    return -1
+
+
+def classify_net_status(ping_ms):
+    if ping_ms is None:
+        return "ok"
+    p = int(ping_ms)
+    if p < 0 or p >= 250:
+        return "lag"
+    if p >= 120:
+        return "slow"
+    return "ok"
+
+
+def classify_game_status(cpu_pct=None, ram_pct=None, avg_ch_sec=0.0, avg_tp_sec=0.0):
+    cpu_v = float(cpu_pct) if cpu_pct is not None else 0.0
+    ram_v = float(ram_pct) if ram_pct is not None else 0.0
+    ch_v = float(avg_ch_sec or 0.0)
+    tp_v = float(avg_tp_sec or 0.0)
+    if cpu_v >= 90.0 or ram_v >= 92.0 or ch_v >= 9.5 or tp_v >= 7.0:
+        return "lag"
+    if cpu_v >= 75.0 or ram_v >= 85.0 or ch_v >= 7.8 or tp_v >= 5.2:
+        return "slow"
+    return "ok"
+
+
+def classify_remote_status(avg_cc_open_ms=0.0, stream_frozen=False):
+    """Clasifica la fluidez del escritorio remoto (apertura de menús / stream congelado)."""
+    if stream_frozen:
+        return "lag"
+    ms = float(avg_cc_open_ms or 0.0)
+    if ms >= 1500.0:
+        return "lag"
+    if ms >= 900.0:
+        return "slow"
+    return "ok"
+
+
+class _FILETIME(ctypes.Structure):
+    _fields_ = [("dwLowDateTime", ctypes.c_uint32), ("dwHighDateTime", ctypes.c_uint32)]
+
+
+class _MEMORYSTATUSEX(ctypes.Structure):
+    _fields_ = [
+        ("dwLength", ctypes.c_uint32),
+        ("dwMemoryLoad", ctypes.c_uint32),
+        ("ullTotalPhys", ctypes.c_uint64),
+        ("ullAvailPhys", ctypes.c_uint64),
+        ("ullTotalPageFile", ctypes.c_uint64),
+        ("ullAvailPageFile", ctypes.c_uint64),
+        ("ullTotalVirtual", ctypes.c_uint64),
+        ("ullAvailVirtual", ctypes.c_uint64),
+        ("ullAvailExtendedVirtual", ctypes.c_uint64),
+    ]
+
+
+class SystemHealthSampler:
+    """Muestreador ultraligero CPU%/RAM% usando kernel32 en Windows (sin psutil)."""
+
+    def __init__(self):
+        self._prev_times = None
+
+    @staticmethod
+    def _ft_to_int(ft):
+        return (int(ft.dwHighDateTime) << 32) | int(ft.dwLowDateTime)
+
+    def sample(self):
+        cpu_pct = None
+        ram_pct = None
+        k32 = getattr(getattr(ctypes, "windll", None), "kernel32", None)
+        if k32 is None:
+            return (cpu_pct, ram_pct)
+        try:
+            idle, kernel, user = _FILETIME(), _FILETIME(), _FILETIME()
+            if k32.GetSystemTimes(ctypes.byref(idle), ctypes.byref(kernel), ctypes.byref(user)):
+                cur = (self._ft_to_int(idle), self._ft_to_int(kernel), self._ft_to_int(user))
+                if self._prev_times is not None:
+                    d_idle = cur[0] - self._prev_times[0]
+                    d_total = (cur[1] - self._prev_times[1]) + (cur[2] - self._prev_times[2])
+                    if d_total > 0:
+                        busy = max(0, d_total - d_idle)
+                        cpu_pct = int(round(max(0.0, min(100.0, (busy * 100.0) / d_total))))
+                self._prev_times = cur
+        except Exception:
+            pass
+        try:
+            mem = _MEMORYSTATUSEX()
+            mem.dwLength = ctypes.sizeof(_MEMORYSTATUSEX)
+            if k32.GlobalMemoryStatusEx(ctypes.byref(mem)):
+                ram_pct = int(mem.dwMemoryLoad)
+        except Exception:
+            pass
+        return (cpu_pct, ram_pct)
 
 
 def _to_firestore_value(v):
@@ -134,6 +249,10 @@ class FirebaseTelemetryClient:
         self._last_status = "Desactivado"
         self._last_error = ""
         self._backoff_sec = 3.0
+        self._health_sampler = SystemHealthSampler()
+        self._last_health = {}
+        self._last_lag_alert_ts = 0.0
+        self._last_fb_rtt_ms = 0
         os.makedirs(os.path.dirname(self.outbox_path), exist_ok=True)
 
     @property
@@ -309,6 +428,23 @@ class FirebaseTelemetryClient:
                 data_url = compress_screenshot_to_data_url(screenshot_bytes)
                 if data_url:
                     ev["screenshot_data_url"] = data_url
+            vm_raw = event_dict.get("verify_meta")
+            if isinstance(vm_raw, dict):
+                clean_vm = {}
+                for mk, mv in vm_raw.items():
+                    if mv is None:
+                        continue
+                    if isinstance(mv, (bool, int, float)):
+                        clean_vm[str(mk)[:32]] = mv
+                    elif isinstance(mv, str):
+                        clean_vm[str(mk)[:32]] = mv[:80]
+                if clean_vm:
+                    ev["verify_meta"] = clean_vm
+            with self._lock:
+                lh = dict(self._last_health)
+            for hk in ("net_ping_ms", "cpu_pct", "ram_pct", "net_status", "game_status", "remote_status"):
+                if hk in lh and lh[hk] is not None and hk not in ev:
+                    ev[hk] = lh[hk]
             line = json.dumps(ev, ensure_ascii=False)
             with self._lock:
                 self._append_outbox_locked(line)
@@ -359,6 +495,65 @@ class FirebaseTelemetryClient:
             except Exception:
                 pass
 
+    def _sample_health(self, pc_info):
+        """Muestrea latencia de red + CPU/RAM + respuesta remota/juego en el hilo secundario."""
+        try:
+            ping_ms = measure_net_ping_ms()
+            cpu_pct, ram_pct = self._health_sampler.sample()
+            avg_ch = float(pc_info.get("avg_ch_sec") or 0.0)
+            avg_tp = float(pc_info.get("avg_tp_sec") or 0.0)
+            avg_cc_open_ms = float(pc_info.get("avg_cc_open_ms") or 0.0)
+            frozen_cnt = int(pc_info.get("stream_frozen_count") or 0)
+            prev_frozen_cnt = int(self._last_health.get("_frozen_seen", 0))
+            stream_frozen_recent = frozen_cnt > prev_frozen_cnt
+            net_status = classify_net_status(ping_ms)
+            game_status = classify_game_status(cpu_pct, ram_pct, avg_ch, avg_tp)
+            remote_status = classify_remote_status(avg_cc_open_ms, stream_frozen_recent)
+            health = {
+                "net_ping_ms": int(ping_ms),
+                "fb_rtt_ms": int(self._last_fb_rtt_ms or 0),
+                "net_status": net_status,
+                "game_status": game_status,
+                "remote_status": remote_status,
+            }
+            if cpu_pct is not None:
+                health["cpu_pct"] = int(cpu_pct)
+            if ram_pct is not None:
+                health["ram_pct"] = int(ram_pct)
+            with self._lock:
+                self._last_health = dict(health)
+                self._last_health["_frozen_seen"] = frozen_cnt
+            pc_info.update(health)
+
+            now = time.time()
+            if (net_status == "lag" or remote_status == "lag" or game_status == "lag") and (now - self._last_lag_alert_ts) >= 180.0:
+                self._last_lag_alert_ts = now
+                parts = []
+                parts.append("Ping timeout" if ping_ms < 0 else f"Ping {ping_ms}ms")
+                if avg_cc_open_ms > 0:
+                    parts.append(f"Remoto {int(round(avg_cc_open_ms))}ms")
+                if stream_frozen_recent:
+                    parts.append("Stream congelado")
+                if avg_ch > 0:
+                    parts.append(f"ch {avg_ch:.1f}s")
+                if avg_tp > 0:
+                    parts.append(f"tp {avg_tp:.1f}s")
+                if cpu_pct is not None:
+                    parts.append(f"CPU {cpu_pct}%")
+                if ram_pct is not None:
+                    parts.append(f"RAM {ram_pct}%")
+                self.enqueue_event({
+                    "kind": "lag_alert",
+                    "title": "Lag de red / remoto / juego",
+                    "cause": " · ".join(parts),
+                    "map_label": str(pc_info.get("current_map") or ""),
+                    "channel": pc_info.get("current_channel") or None,
+                    "ok": False,
+                    "resolved": False,
+                })
+        except Exception:
+            pass
+
     def flush_once(self):
         """Sube heartbeat en s3l_pcs + hasta MAX_BATCH_SIZE eventos en s3l_app_events."""
         if not self.is_enabled():
@@ -375,13 +570,25 @@ class FirebaseTelemetryClient:
                 return False
             headers = {"Authorization": f"Bearer {tok}", "Content-Type": "application/json"}
             pc_info = self._build_pc_info()
+            pc_info["outbox_pending"] = len(raw_lines)
+            with self._lock:
+                pc_info["last_sync_error"] = str(self._last_error or "")[:160]
+            if need_hb:
+                self._sample_health(pc_info)
+            else:
+                with self._lock:
+                    for hk, hv in self._last_health.items():
+                        if not str(hk).startswith("_"):
+                            pc_info.setdefault(hk, hv)
             if need_hb or batch_lines:
+                t_hb0 = time.monotonic()
                 r_pc = requests.patch(
                     f"{self._firestore_base}/{COL_PCS}/{self.pc_id}",
                     json={"fields": to_firestore_fields(pc_info)},
                     headers=headers,
                     timeout=8.0,
                 )
+                self._last_fb_rtt_ms = max(1, int(round((time.monotonic() - t_hb0) * 1000.0)))
                 if r_pc.status_code not in (200, 201):
                     with self._lock:
                         self._last_status = f"Error Firestore {r_pc.status_code}"
@@ -401,14 +608,24 @@ class FirebaseTelemetryClient:
                     continue
                 if not ev.get("worker") and pc_info.get("worker"):
                     ev["worker"] = str(pc_info["worker"])[:48]
+                doc_id = _sanitize_doc_id(
+                    f"ev_{int(float(ev.get('ts') or time.time()) * 1000)}_{uuid.uuid4().hex[:6]}",
+                    fallback="ev",
+                )
                 r_ev = requests.post(
-                    f"{self._firestore_base}/{COL_APP_EVENTS}",
+                    f"{self._firestore_base}/{COL_APP_EVENTS}?documentId={doc_id}",
                     json={"fields": to_firestore_fields(ev)},
                     headers=headers,
                     timeout=8.0,
                 )
-                if r_ev.status_code in (200, 201):
+                if r_ev.status_code in (200, 201, 409):
                     sent_count += 1
+                elif r_ev.status_code == 400:
+                    # Registro permanentemente malformado: no bloquear la cola
+                    sent_count += 1
+                    with self._lock:
+                        self._last_status = "Evento omitido (400)"
+                        self._last_error = r_ev.text[:160]
                 else:
                     with self._lock:
                         self._last_status = f"Error evento {r_ev.status_code}"
@@ -480,7 +697,7 @@ class FirebaseTelemetryClient:
                 timeout=timeout,
             )
             if r_fs.status_code == 200:
-                return (True, f"Conectado a Firebase ({project_id})")
+                return (True, "Conectado a Soni3Laws Cloud Hub")
             return (False, f"Auth OK, pero Firestore devolvió HTTP {r_fs.status_code}: {r_fs.text[:120]}")
         except Exception as exc:
             return (False, f"No se pudo conectar: {exc}")

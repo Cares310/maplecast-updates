@@ -205,7 +205,7 @@ LIVE_REFRESH_INTERVAL_SEC = 15.0
 BRIDGE_STALE_SEC = 120.0
 BRIDGE_CMD_TTL_SEC = 180.0
 APP_NAME = "Soni3Laws"
-APP_VERSION = "1.2.20"
+APP_VERSION = "1.2.21"
 REQUIRED_USERSCRIPT_MIN_VER = (5, 6)
 PRIORITY_WATCH_ROUNDS = 2
 MAX_CONSECUTIVE_ABORTED_ROUNDS = 3
@@ -7933,6 +7933,33 @@ class MapleCastLiveBoardApp:
             wf = str(getattr(self, "_worker_filter_cache", "") or (self.cfg.get("worker_filter") if isinstance(getattr(self, "cfg", None), dict) else "") or "")
         except Exception:
             wf = ""
+        avg_ch_sec = 0.0
+        p95_ch_sec = 0.0
+        avg_tp_sec = 0.0
+        p95_tp_sec = 0.0
+        avg_cc_open_ms = 0
+        avg_cc_switch_sec = 0.0
+        stream_frozen_count = 0
+        mt = getattr(self, "_metrics", None)
+        if mt is not None:
+            try:
+                ct = list(getattr(mt, "channel_times", ()) or ())[-20:]
+                if ct:
+                    avg_ch_sec = round(sum(ct[-10:]) / len(ct[-10:]), 2)
+                    p95_ch_sec = round(mt.percentile(ct, 95), 2)
+                tt = list(getattr(mt, "teleport_times", ()) or ())[-20:]
+                if tt:
+                    avg_tp_sec = round(sum(tt[-10:]) / len(tt[-10:]), 2)
+                    p95_tp_sec = round(mt.percentile(tt, 95), 2)
+                ot = list(getattr(mt, "cc_open_ms_times", ()) or ())[-10:]
+                if ot:
+                    avg_cc_open_ms = int(round(sum(ot) / len(ot)))
+                st = list(getattr(mt, "cc_switch_times", ()) or ())[-10:]
+                if st:
+                    avg_cc_switch_sec = round(sum(st) / len(st), 2)
+                stream_frozen_count = int(getattr(mt, "stream_frozen_count", 0) or 0)
+            except Exception:
+                pass
         return {
             "pc_name": self._get_pc_display_name(),
             "app_version": APP_VERSION,
@@ -7941,6 +7968,13 @@ class MapleCastLiveBoardApp:
             "current_map": str(getattr(self, "current_map_label", "") or ""),
             "current_channel": getattr(self, "current_channel", None),
             "round_num": int(getattr(self, "round_counter", 0) or 0),
+            "avg_ch_sec": avg_ch_sec,
+            "p95_ch_sec": p95_ch_sec,
+            "avg_tp_sec": avg_tp_sec,
+            "p95_tp_sec": p95_tp_sec,
+            "avg_cc_open_ms": avg_cc_open_ms,
+            "avg_cc_switch_sec": avg_cc_switch_sec,
+            "stream_frozen_count": stream_frozen_count,
         }
 
     def _sync_cloud_hub_state(self):
@@ -11727,6 +11761,10 @@ class MapleCastLiveBoardApp:
         skipped_cc = False
         pre_opened_ch = None
         last_seen_ch = None
+        cc_open_ms = None
+        cc_switch_sec = None
+        cc_attempts_used = 0
+        saw_dark_flag = None
 
         with self._mouse_lock_guard():
             # Verificar memoria de canal antes de saltar el cambio de canal
@@ -11751,6 +11789,7 @@ class MapleCastLiveBoardApp:
                 for cc_attempt in (1, 2, 3):
                     if self.stop_requested:
                         return False
+                    cc_attempts_used = cc_attempt
 
                     # Paso 1: asegurar CHANNEL CHANGE abierto y leer canal actual
                     if pre_opened_ch is not None:
@@ -11765,6 +11804,7 @@ class MapleCastLiveBoardApp:
                             self._click_game_focus_safe(relock=True)
                             time.sleep(0.06)
 
+                        t_open0 = time.monotonic()
                         self.open_channel_dialog()
                         if self.stop_requested:
                             return False
@@ -11774,8 +11814,11 @@ class MapleCastLiveBoardApp:
                                 return "DEAD"
                             self._click_game_focus_safe(relock=True)
                             time.sleep(0.08)
+                            t_open0 = time.monotonic()
                             self.open_channel_dialog()
                             cur_ch = self._poll_channel_dialog_open(timeout=0.60)
+                        if cur_ch is not None:
+                            cc_open_ms = int(round((time.monotonic() - t_open0) * 1000.0))
 
                     if cur_ch is None:
                         diag = self.diagnose_and_recover_screen(
@@ -11828,6 +11871,7 @@ class MapleCastLiveBoardApp:
                         break
 
                     # Paso 3: entrada rápida por doble clic directo sobre la celda del canal (OpenCV + respaldo seguro)
+                    t_sw0 = time.monotonic()
                     entered_ok, rem_ch = self._enter_channel_by_double_click(cur_ch, t_ch, cc_attempt=cc_attempt)
                     if self.stop_requested:
                         return False
@@ -11844,6 +11888,8 @@ class MapleCastLiveBoardApp:
                         continue
 
                     ok_load, saw_dark = self.wait_for_channel_transition(max_wait=3.6, post_bright_wait=0.11)
+                    cc_switch_sec = round(time.monotonic() - t_sw0, 2)
+                    saw_dark_flag = bool(saw_dark)
                     if not ok_load or self.stop_requested:
                         if not self.stop_requested:
                             self._last_channel_error = f"Tiempo de espera agotado en la transición a CH. {t_ch:02d}."
@@ -11907,6 +11953,7 @@ class MapleCastLiveBoardApp:
             return "DEAD"
 
         # Guardia final de minimapa: nunca castear Frenzy Totem en ciudad si revivió en silencio
+        cur_mm_txt = ""
         town_name_cfg = str(self.cfg.get("town_name") or "").strip()
         if (self._map_brain.count() > 0 or town_name_cfg) and CV_VISION and vision_cv is not None:
             cur_feat, cur_mm_txt = self._capture_minimap_state()
@@ -12016,15 +12063,32 @@ class MapleCastLiveBoardApp:
         pydirectinput.keyUp(frenzy_k)
         time.sleep(0.45)
 
+        recast_diff = None
+        stream_frozen = bool(do_frenzy_confirm and pre_cast_img0 is not None and pre_cast_img1 is not None and ambient_diff <= 0.01)
         if do_frenzy_confirm and post_cast_img is not None and cast_diff is not None and not self.stop_requested and CV_VISION and vision_cv is not None:
             try:
                 post_recast_img, _, _ = self._grab_full_screen_for_cv()
                 recast_diff = float(vision_cv.compute_gameplay_activity_diff_cv(post_cast_img, post_recast_img))
                 if cast_diff < 0.8 and recast_diff < 0.8:
                     if getattr(self, "_metrics", None) is not None:
+                        _ch_meta = {
+                            "skipped_cc": bool(skipped_cc),
+                            "recast_done": True,
+                            "sacred_warn": bool(sacred_warn),
+                            "ambient_diff": round(float(ambient_diff), 2),
+                            "cast_diff": round(float(cast_diff), 2),
+                            "recast_diff": round(float(recast_diff), 2),
+                            "cc_open_ms": cc_open_ms,
+                            "cc_switch_sec": cc_switch_sec,
+                            "cc_attempts": cc_attempts_used,
+                            "saw_dark": saw_dark_flag,
+                            "stream_frozen": stream_frozen,
+                            "tp_sec": getattr(self, "_last_map_tp_sec", None),
+                            "mm_txt": str(cur_mm_txt or "")[:48],
+                        }
                         self._metrics.record_frenzy(recast=True)
                         self._metrics.record_channel(
-                            self.current_map_key, self.current_map_label, False, time.time() - ch_t0, channel=t_ch
+                            self.current_map_key, self.current_map_label, False, time.time() - ch_t0, channel=t_ch, meta=_ch_meta
                         )
                     self._last_channel_error = (
                         f"Frenzy sin respuesta visual tras doble casteo en '{self.current_map_label}' (CH. {t_ch:02d})."
@@ -12057,7 +12121,22 @@ class MapleCastLiveBoardApp:
         self.current_channel = t_ch
         self.update_memory_badge()
         if getattr(self, "_metrics", None) is not None:
-            self._metrics.record_channel(self.current_map_key, self.current_map_label, True, time.time() - ch_t0, channel=t_ch)
+            _ch_meta = {
+                "skipped_cc": bool(skipped_cc),
+                "recast_done": bool(recast_done),
+                "sacred_warn": bool(sacred_warn),
+                "ambient_diff": round(float(ambient_diff), 2),
+                "cast_diff": round(float(cast_diff), 2) if cast_diff is not None else None,
+                "recast_diff": round(float(recast_diff), 2) if recast_diff is not None else None,
+                "cc_open_ms": cc_open_ms,
+                "cc_switch_sec": cc_switch_sec,
+                "cc_attempts": cc_attempts_used,
+                "saw_dark": saw_dark_flag,
+                "stream_frozen": stream_frozen,
+                "tp_sec": getattr(self, "_last_map_tp_sec", None),
+                "mm_txt": str(cur_mm_txt or "")[:48],
+            }
+            self._metrics.record_channel(self.current_map_key, self.current_map_label, True, time.time() - ch_t0, channel=t_ch, meta=_ch_meta)
         return True
 
     def return_to_town_key1(self):
@@ -13542,8 +13621,11 @@ class MapleCastLiveBoardApp:
                     ok_map = self.teleport_to_map(search_term, ent.label, already_copied_in_remote=False)
                     if ent.status == "Delegado (DC)" and ent.key in self._active_visited_keys:
                         return "RELOGGED"
+            tp_elapsed = time.time() - tp_t0
+            if ok_map:
+                self._last_map_tp_sec = round(tp_elapsed, 2)
             if getattr(self, "_metrics", None) is not None and not self.stop_requested:
-                self._metrics.record_teleport(ent.key, ent.label, bool(ok_map), time.time() - tp_t0)
+                self._metrics.record_teleport(ent.key, ent.label, bool(ok_map), tp_elapsed)
             if ok_map:
                 self.current_map_key = ent.key
                 self.current_map_label = ent.label
