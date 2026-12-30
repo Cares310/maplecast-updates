@@ -1014,6 +1014,24 @@ def detect_login_screen_cv(img, region=None):
             if found_btn is None:
                 return None
 
+            # Guardia C: vetar si hay HUD in-game real (barra HP/MP, ícono Familiar o buff F6) dentro de la misma ventana
+            try:
+                vp_check = detect_game_viewport_cv(roi)
+                if vp_check is not None and vp_check.get("hp_bar") is not None:
+                    return None
+            except Exception:
+                pass
+            try:
+                if "detect_familiar_icon_cv" in globals() and detect_familiar_icon_cv(roi) is not None:
+                    return None
+            except Exception:
+                pass
+            try:
+                if "detect_town_buff_f6_cv" in globals() and detect_town_buff_f6_cv(roi) is not None:
+                    return None
+            except Exception:
+                pass
+
             # Comprobar si existe el modal central ("Connection with the game server has been lost.")
             mx0, mx1 = int(rw * 0.28), int(rw * 0.72)
             my0, my1 = int(rh * 0.36), int(rh * 0.64)

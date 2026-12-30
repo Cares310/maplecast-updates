@@ -205,7 +205,7 @@ LIVE_REFRESH_INTERVAL_SEC = 15.0
 BRIDGE_STALE_SEC = 120.0
 BRIDGE_CMD_TTL_SEC = 180.0
 APP_NAME = "Soni3Laws"
-APP_VERSION = "1.2.22"
+APP_VERSION = "1.2.23"
 REQUIRED_USERSCRIPT_MIN_VER = (5, 6)
 PRIORITY_WATCH_ROUNDS = 2
 MAX_CONSECUTIVE_ABORTED_ROUNDS = 3
@@ -9820,6 +9820,15 @@ class MapleCastLiveBoardApp:
         info = self.check_login_screen_on_screen()
         if info is None and force_login_pos is None:
             return False
+
+        # Confirmación de 2 frames para descartar falsos positivos transitorios (skills/daño cian+naranja)
+        if force_login_pos is None and info is not None and not self.stop_requested:
+            time.sleep(0.45)
+            info_confirm = self.check_login_screen_on_screen()
+            if info_confirm is None:
+                self.log_event("🛡️ Falso positivo transitorio de Login descartado (pantalla de juego activa).")
+                return False
+            info = info_confirm
 
         login_btn = (info.get("login_btn") if info else None) or force_login_pos
         if login_btn is None:
