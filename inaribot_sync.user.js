@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         InariBot to Soni3Laws Live Bridge
 // @namespace    http://tampermonkey.net/
-// @version      5.9
+// @version      5.11
 // @description  Extrae en tiempo real regiones, mapas (incl. Burning y etiquetas <Main Process 1> sin escapar), canales (CH.1-31), solicitudes FSR (priorizando ChXX explícito), alertas rojas/quejas, SOS y separación estricta por cuenta/worker (incl. workers vacíos/PAUSED como SALUS 0 maps · 0 ch) desde inaribot.io/worker y pulsa automáticamente ✓ +FSR (.fsr-row .fa) de forma instantánea (long-poll) SOLO dentro de la sección del worker correspondiente.
 // @author       MaxiV Studio
 // @updateURL    https://raw.githubusercontent.com/Cares310/maplecast-updates/main/inaribot_sync.user.js
@@ -626,7 +626,7 @@
         const primary = workers.find(w => w.maps.length > 0) || workers[0];
 
         return {
-            source: "inaribot_dom_v5.9",
+            source: "inaribot_dom_v5.11",
             timestamp: Date.now(),
             worker: primary.name,
             maps: primary.maps,
@@ -1217,6 +1217,11 @@
                     return t;
                 }
             }
+            for (const h of document.querySelectorAll("main h1, main h2, main h3, h1, h2, h3")) {
+                const ht = (h.textContent || "").trim();
+                const m = ht.match(/\b(Inti|Salus)\s*(?:—|-|·)/i);
+                if (m) return m[1][0].toUpperCase() + m[1].slice(1).toLowerCase();
+            }
             return "";
         }
         function makeId(prefix, str) {
@@ -1233,21 +1238,59 @@
             return "Overnight";
         }
 
-        function pushMistakesFromRecords(list, workerFallback) {
+        function isAggregateShiftSummaryRow(text) {
+            const s = String(text || "");
+            if (/\/day\b|cashier marks|\bbefore\)|%\s*\(was\b|\bworst day\b|\bbest day\b/i.test(s)) return true;
+            if (/^(?:morning|afternoon|evening|late\s*night|overnight)\s*\d{1,2}(?::\d{2})?\s*(?:am|pm)?\s*[–—-]/i.test(s.trim())) return true;
+            return false;
+        }
+        function isAggregateShiftTable(headers) {
+            const hs = (headers || []).join(" ");
+            return /\bshift\b/.test(hs) && /(mistakes|complained|worst day|best day|retaps|time)/.test(hs);
+        }
+        function isWorkerRosterRow(mapLabel, detail, channel) {
+            const ml = String(mapLabel || "");
+            const s = String(detail || "");
+            const ch = String(channel || "").trim();
+            if (ml.split(",").length >= 3) return true;
+            if (/^w\d+\s*\|/i.test(s.trim()) && !/(retap|recast|mistake|cashier|missed|error|fail|report|\bch\.?\s*\d)/i.test(s)) return true;
+            if (!ch && (s.match(/,/g) || []).length >= 3 && !/(retap|recast|mistake|cashier|missed|error|fail|report)/i.test(s)) return true;
+            return false;
+        }
+        function extractExplicitChannel(dedicatedCell, fullText) {
+            if (dedicatedCell) {
+                const m1 = String(dedicatedCell).match(/(?:ch\.?\s*)?(\d{1,2})\b/i);
+                if (m1 && Number(m1[1]) >= 1 && Number(m1[1]) <= 31) return m1[1];
+            }
+            const m2 = String(fullText || "").match(/\bch\.?\s*(\d{1,2})\b/i);
+            if (m2 && Number(m2[1]) >= 1 && Number(m2[1]) <= 31) return m2[1];
+            return "";
+        }
+
+        function pushMistakesFromRecords(list, workerFallback, pageLabel) {
             const nowSec = Date.now() / 1000;
+            const pgKey = String(pageLabel || "admin").toLowerCase().replace(/[^a-z0-9]/g, "").slice(0, 24) || "admin";
             list.slice(0, 60).forEach(rec => {
-                const ts = Number(rec.ts || nowSec);
+                const detail = String(rec.detail || "").slice(0, 280);
+                if (isAggregateShiftSummaryRow(detail)) return;
+                const hasRealTs = Boolean(rec.hasRealTs && rec.ts);
+                const ts = Number(hasRealTs ? rec.ts : nowSec);
                 const w = String(rec.worker || workerFallback || "").slice(0, 48);
                 const ml = String(rec.map_label || "").slice(0, 80);
                 const mk = ml.toLowerCase().replace(/[^a-z0-9]/g, "");
                 const ch = String(rec.channel || "").slice(0, 16);
+                if (isWorkerRosterRow(ml, detail, ch)) return;
+                const customer = String(rec.customer || "").slice(0, 64);
                 const kind = String(rec.kind || "retap").slice(0, 32);
-                const detail = String(rec.detail || "").slice(0, 280);
-                const docId = rec.id ? `inari_${String(rec.id).replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 90)}` : makeId(kind, `${w}|${Math.floor(ts/60)}|${mk}|${ch}|${detail.slice(0,60)}`);
+                const docId = rec.id
+                    ? `inari_${String(rec.id).replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 90)}`
+                    : (hasRealTs
+                        ? makeId(kind, `${w}|${Math.floor(ts / 60)}|${mk}|${ch}|${detail.slice(0, 60)}`)
+                        : makeId(kind, `${w}|${pgKey}|${mk}|${ch}|${customer}|${detail.slice(0, 80)}`));
                 fsPatch("s3l_inari_mistakes", docId, {
                     ts, worker: w, kind, shift: classifyShiftLocal(ts),
                     map_key: mk, map_label: ml, channel: ch,
-                    customer: String(rec.customer || "").slice(0, 64),
+                    customer,
                     detail,
                 });
             });
@@ -1268,24 +1311,35 @@
             });
 
             const parsedRows = [];
+            const shift_summary = [];
             document.querySelectorAll("table").forEach(tbl => {
                 const headers = Array.from(tbl.querySelectorAll("thead th, tr:first-child th")).map(th => (th.textContent || "").trim().toLowerCase());
+                const aggTable = isAggregateShiftTable(headers);
                 Array.from(tbl.querySelectorAll("tbody tr")).slice(0, 80).forEach(tr => {
                     const cells = Array.from(tr.querySelectorAll("td")).map(td => (td.textContent || "").replace(/\s+/g, " ").trim());
                     if (!cells.length) return;
                     const joined = cells.join(" | ");
-                    if (!/(retap|recast|mistake|cashier|missed|error|fail|report|ch\.?\s*\d)/i.test(joined)) return;
+                    if (aggTable || isAggregateShiftSummaryRow(joined)) {
+                        if (shift_summary.length < 10) {
+                            shift_summary.push(joined.slice(0, 220));
+                        }
+                        return;
+                    }
+                    if (!/(retap|recast|mistake|cashier|missed|error|fail|report|\bch\.?\s*\d)/i.test(joined)) return;
                     const mapIdx = headers.findIndex(h => /(map|area|location)/.test(h));
-                    const chIdx = headers.findIndex(h => /ch/.test(h));
+                    const chIdx = headers.findIndex(h => /\b(ch|channel)\b/.test(h));
                     const wIdx = headers.findIndex(h => /(worker|caster)/.test(h));
                     const cIdx = headers.findIndex(h => /(customer|client|user|ign)/.test(h));
-                    const chMatch = (chIdx >= 0 ? cells[chIdx] : joined).match(/(?:ch\.?\s*)?(\d{1,2})\b/i);
+                    const mapVal = mapIdx >= 0 ? cells[mapIdx] : "";
+                    const chVal = extractExplicitChannel(chIdx >= 0 ? cells[chIdx] : "", joined);
+                    if (isWorkerRosterRow(mapVal, joined, chVal)) return;
                     const jl = joined.toLowerCase();
                     parsedRows.push({
                         ts: Date.now() / 1000,
+                        hasRealTs: false,
                         worker: (wIdx >= 0 ? cells[wIdx] : "") || worker,
-                        map_label: mapIdx >= 0 ? cells[mapIdx] : "",
-                        channel: chMatch && Number(chMatch[1]) >= 1 && Number(chMatch[1]) <= 31 ? chMatch[1] : "",
+                        map_label: mapVal,
+                        channel: chVal,
                         customer: cIdx >= 0 ? cells[cIdx] : "",
                         kind: /cashier|missed/.test(jl) ? "cashier_mark" : (/report/.test(page.toLowerCase()) ? "report" : (/audit/.test(page.toLowerCase()) ? "audit" : "retap")),
                         detail: joined,
@@ -1293,42 +1347,51 @@
                 });
             });
 
-            const sig = JSON.stringify({ page, worker, afk_cards, n: parsedRows.length, h: parsedRows.slice(0, 5).map(r => r.detail) });
+            const sig = JSON.stringify({ page, worker, afk_cards, ss: shift_summary, n: parsedRows.length, h: parsedRows.slice(0, 5).map(r => r.detail) });
             const now = Date.now();
             if (!force && sig === lastSig && (now - lastSentAt) < 25000) return;
             lastSig = sig; lastSentAt = now;
             const snapId = `snap_${page.toLowerCase().replace(/[^a-z0-9]/g, "_") || "admin"}_${worker.toLowerCase() || "all"}`;
-            fsPatch("s3l_inari_snapshots", snapId, {
+            const snapData = {
                 ts: Date.now() / 1000, page, worker, afk_cards,
                 endpoint: String(window.location.pathname || "/admin").slice(0, 120),
-            }, () => {
+            };
+            if (shift_summary.length) snapData.shift_summary = shift_summary;
+            fsPatch("s3l_inari_snapshots", snapId, snapData, () => {
                 showAdminBadge(`🟢 Cloud Hub en vivo (${page})`, "#69F0AE", true);
             });
-            if (parsedRows.length) pushMistakesFromRecords(parsedRows, worker);
+            if (parsedRows.length) pushMistakesFromRecords(parsedRows, worker, page);
         }
 
         function isInterestingUrl(u) {
             return /(admin|worker|afk|retap|recast|mistake|shift|audit|report|session)/i.test(String(u || "")) && !/googleapis\.com|127\.0\.0\.1|localhost/i.test(String(u || ""));
         }
+        function isAggregateSummaryObj(data) {
+            const keys = Object.keys(data || {}).map(k => k.toLowerCase());
+            return keys.some(k => ["worst_day", "worstday", "best_day", "bestday", "complained_pct", "complainedpct", "shift_summary", "shiftsummary", "cashier_marks", "cashiermarks", "total_mistakes"].includes(k));
+        }
         function walkJson(data, workerFb, out, depth) {
             if (!data || depth > 5 || out.length >= 60) return;
             if (Array.isArray(data)) { data.forEach(x => walkJson(x, workerFb, out, depth + 1)); return; }
             if (typeof data !== "object") return;
+            if (isAggregateSummaryObj(data)) return;
             const blob = (Object.keys(data).join(" ") + " " + Object.values(data).filter(v => typeof v === "string").join(" ")).toLowerCase();
             if (/(retap|recast|mistake|cashier|missed|complain|report|audit)/.test(blob)) {
                 const ml = String(data.map_name || data.mapName || data.map || data.area || "").trim();
                 const chRaw = String(data.channel || data.ch || data.channel_num || "");
                 const cm = chRaw.match(/(\d{1,2})/);
+                const chVal = cm && Number(cm[1]) >= 1 && Number(cm[1]) <= 31 ? cm[1] : "";
                 const tsRaw = data.ts || data.timestamp || data.created_at || data.createdAt || data.time;
                 let ts = Date.now() / 1000;
-                if (typeof tsRaw === "number") ts = tsRaw > 1e12 ? tsRaw / 1000 : tsRaw;
-                else if (typeof tsRaw === "string" && !isNaN(Date.parse(tsRaw))) ts = Date.parse(tsRaw) / 1000;
+                let hasRealTs = false;
+                if (typeof tsRaw === "number" && tsRaw > 1e9) { ts = tsRaw > 1e12 ? tsRaw / 1000 : tsRaw; hasRealTs = true; }
+                else if (typeof tsRaw === "string" && !isNaN(Date.parse(tsRaw))) { ts = Date.parse(tsRaw) / 1000; hasRealTs = true; }
                 const detail = String(data.detail || data.reason || data.message || data.note || data.action || "").trim();
-                if (ml || detail || data.id) {
+                if (!isAggregateShiftSummaryRow(detail) && (hasRealTs || data.id) && (ml || chVal || detail)) {
                     out.push({
-                        id: data.id, ts,
+                        id: data.id, ts, hasRealTs,
                         worker: data.worker || data.worker_name || data.workerName || workerFb,
-                        map_label: ml, channel: cm ? cm[1] : "",
+                        map_label: ml, channel: chVal,
                         customer: data.customer || data.user || data.username || data.ign || "",
                         kind: /cashier|missed/.test(blob) ? "cashier_mark" : (/report/.test(blob) ? "report" : (/audit/.test(blob) ? "audit" : "retap")),
                         detail,
@@ -1349,7 +1412,7 @@
                             if (resp && resp.ok && isInterestingUrl(reqUrl) && String(resp.headers.get("content-type") || "").includes("json")) {
                                 resp.clone().json().then(d => {
                                     const out = []; walkJson(d, detectWorker(), out, 0);
-                                    if (out.length) pushMistakesFromRecords(out, detectWorker());
+                                    if (out.length) pushMistakesFromRecords(out, detectWorker(), detectSection());
                                 }).catch(() => {});
                             }
                         } catch (_e) {}
@@ -1362,7 +1425,7 @@
         showAdminBadge("🟡 Cloud Hub iniciando (clic p/config)", "#FFD54F", true);
         setTimeout(() => scrapeAndPush(true), 2000);
         setInterval(() => scrapeAndPush(false), 15000);
-        console.log("[Soni3Laws Live Bridge v5.9] Modo Admin Firebase activo ->", FB_PROJECT_ID);
+        console.log("[Soni3Laws Live Bridge v5.11] Modo Admin Firebase activo ->", FB_PROJECT_ID);
     }
 
     if (isAdminPage()) {
@@ -1393,6 +1456,6 @@
         setInterval(pollBridgeCommands, 1500);
         startCommandLongPoll();
         setTimeout(() => sendSync(true), 800);
-        console.log("[Soni3Laws Live Bridge v5.9] Listo en inaribot.io/worker -> 127.0.0.1:8766 (long-poll instantáneo + FSR .fsr-row .fa)");
+        console.log("[Soni3Laws Live Bridge v5.11] Listo en inaribot.io/worker -> 127.0.0.1:8766 (long-poll instantáneo + FSR .fsr-row .fa)");
     }
 })();
