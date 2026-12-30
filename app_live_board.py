@@ -205,7 +205,7 @@ LIVE_REFRESH_INTERVAL_SEC = 15.0
 BRIDGE_STALE_SEC = 120.0
 BRIDGE_CMD_TTL_SEC = 180.0
 APP_NAME = "Soni3Laws"
-APP_VERSION = "1.2.26"
+APP_VERSION = "1.2.27"
 REQUIRED_USERSCRIPT_MIN_VER = (5, 6)
 PRIORITY_WATCH_ROUNDS = 2
 MAX_CONSECUTIVE_ABORTED_ROUNDS = 3
@@ -12236,52 +12236,67 @@ class MapleCastLiveBoardApp:
         return True
 
     def return_to_town_key1(self):
-        """Regresa a la ciudad al finalizar el recorrido pulsando la tecla 1 y Enter (verifica llegada antes de aprender)."""
-        if self.revive_if_dead():
-            self.log_event("🏠 Ya revivió en ciudad.")
-            return True
-        if self._is_world_map_search_open():
-            pydirectinput.press("esc")
-            time.sleep(0.20)
-        self.dismiss_escape_menu_if_open(context="return_town")
-        self.dismiss_npc_dialog_if_open(context="return_town")
-        before_feat = self._capture_minimap_features()
-        self._click_game_focus_safe(relock=False)
-        time.sleep(0.15)
+        """Regresa a la ciudad al finalizar el recorrido pulsando la tecla 1 y Enter (hasta 3 intentos, 0 ms extra si sale bien a la 1ra)."""
         town_k = self._get_keybind("_town_key_cache", "1")
-        self.set_status(f"🏠 Yendo a la ciudad (Tecla {town_k.upper()} ➔ Enter)...", "#81C784")
-        pydirectinput.press(town_k)
-        time.sleep(0.45)
-        pydirectinput.press("enter")
-        time.sleep(0.25)
-        loaded, saw_dark = self.wait_for_screen_load(min_wait=1.0, max_wait=3.5, post_bright_wait=0.20, return_saw_dark=True)
-        after_feat, town_txt = self._capture_minimap_state()
-        arrived = bool(saw_dark)
         town_name = str(self.cfg.get("town_name") or "").strip()
-        if not arrived and town_name and town_txt:
-            try:
-                from map_memory import is_name_match
-                if any(is_name_match(ln, town_name, min_score=0.84) for ln in re.split(r"[\r\n]+", town_txt) if ln.strip()):
+        before_feat = None
+        for town_attempt in (1, 2, 3):
+            if self.stop_requested:
+                return False
+            if self.revive_if_dead():
+                self.log_event("🏠 Ya revivió en ciudad.")
+                return True
+            if self._is_world_map_search_open():
+                pydirectinput.press("esc")
+                time.sleep(0.20)
+            self.dismiss_escape_menu_if_open(context="return_town")
+            self.dismiss_npc_dialog_if_open(context="return_town")
+            if town_attempt == 1:
+                before_feat = self._capture_minimap_features()
+            self._click_game_focus_safe(relock=False)
+            time.sleep(0.15)
+            suffix = f" ({town_attempt}/3)" if town_attempt > 1 else ""
+            self.set_status(f"🏠 Yendo a la ciudad (Tecla {town_k.upper()} ➔ Enter){suffix}...", "#81C784")
+            pydirectinput.press(town_k)
+            time.sleep(0.45)
+            pydirectinput.press("enter")
+            time.sleep(0.25)
+            loaded, saw_dark = self.wait_for_screen_load(min_wait=1.0, max_wait=3.5, post_bright_wait=0.20, return_saw_dark=True)
+            after_feat, town_txt = self._capture_minimap_state()
+            arrived = bool(saw_dark)
+            if not arrived and town_name and town_txt:
+                try:
+                    from map_memory import is_name_match
+                    if any(is_name_match(ln, town_name, min_score=0.84) for ln in re.split(r"[\r\n]+", town_txt) if ln.strip()):
+                        arrived = True
+                except Exception:
+                    pass
+            if not arrived and before_feat is not None and after_feat is not None and CV_VISION and vision_cv is not None:
+                if vision_cv.compare_minimap_features_cv(before_feat, after_feat) < 0.85:
                     arrived = True
-            except Exception:
-                pass
-        if not arrived and before_feat is not None and after_feat is not None and CV_VISION and vision_cv is not None:
-            if vision_cv.compare_minimap_features_cv(before_feat, after_feat) < 0.85:
-                arrived = True
-        if not arrived and after_feat is not None and self._map_brain.count() > 0:
-            ident = self._map_brain.identify(after_feat, min_score=0.75)
-            if ident is not None and ident["key"] == "town":
-                arrived = True
-        if loaded and arrived:
-            self.current_map_key = "town"
-            self.current_map_label = town_name or "Ciudad (Town)"
-            if after_feat is not None:
-                self._map_brain.learn("town", "Ciudad (Town)", after_feat)
-            self.update_memory_badge()
-            self.log_event("🏠 Regreso a ciudad ejecutado (Tecla 1 -> Enter).")
-            if not self.stop_requested and not saw_dark:
-                self._dismiss_chat_input_if_stuck(context="return_town_instant")
-            return True
+            if not arrived and after_feat is not None and self._map_brain.count() > 0:
+                ident = self._map_brain.identify(after_feat, min_score=0.75)
+                if ident is not None and ident["key"] == "town":
+                    arrived = True
+            if loaded and arrived:
+                self.current_map_key = "town"
+                self.current_map_label = town_name or "Ciudad (Town)"
+                if after_feat is not None:
+                    self._map_brain.learn("town", "Ciudad (Town)", after_feat)
+                self.update_memory_badge()
+                self.log_event(
+                    f"🏠 Regreso a ciudad ejecutado (Tecla {town_k.upper()} -> Enter"
+                    + (f", intento {town_attempt}/3)." if town_attempt > 1 else ").")
+                )
+                if not self.stop_requested and not saw_dark:
+                    self._dismiss_chat_input_if_stuck(context="return_town_instant")
+                return True
+            if town_attempt < 3 and not self.stop_requested:
+                self.log_event(
+                    f"⚠️ Intento {town_attempt}/3 de regreso a ciudad (Tecla {town_k.upper()}) sin transición -> limpiando chat/menú y reintentando..."
+                )
+                self._dismiss_chat_input_if_stuck(context="return_town_retry")
+                time.sleep(0.60)
         self.log_event("⚠️ No se confirmó llegada a ciudad (Tecla 1) -> no se sobrescribe memoria de ciudad.")
         if not self.stop_requested:
             self._dismiss_chat_input_if_stuck(context="return_town_fail")
