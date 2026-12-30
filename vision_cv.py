@@ -2546,3 +2546,217 @@ def detect_town_buff_f6_cv(img, region=None, template_path=None):
         return None
     except Exception:
         return None
+
+
+_GEARDOCK_ICON_TEMPLATE_CACHE = {}
+
+
+def _load_geardock_icon_template(template_path=None):
+    """Carga y cachea assets/geardock_icon.png tanto en modo .py como en PyInstaller (.exe)."""
+    if not CV_AVAILABLE:
+        return None
+    import sys as _sys
+    candidates = []
+    if template_path:
+        candidates.append(template_path)
+    meipass = getattr(_sys, "_MEIPASS", None)
+    if meipass:
+        candidates.append(os.path.join(meipass, "assets", "geardock_icon.png"))
+    candidates.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "geardock_icon.png"))
+    for p in candidates:
+        if p and os.path.exists(p):
+            if p not in _GEARDOCK_ICON_TEMPLATE_CACHE:
+                img = cv2.imread(p)
+                if img is not None and img.size > 0:
+                    _GEARDOCK_ICON_TEMPLATE_CACHE[p] = img
+            return _GEARDOCK_ICON_TEMPLATE_CACHE.get(p)
+    return None
+
+
+def detect_geardock_icon_cv(img, region=None, template_path=None):
+    """
+    Detecta el icono de acceso rápido a Geardock (Maple Guide / tecla U) en
+    cualquier posición del viewport del juego, ya que varía entre cuentas.
+    Devuelve {"box": (x, y, w, h), "center": (cx, cy), "score": float, "scale": float} o None.
+    """
+    if not CV_AVAILABLE:
+        return None
+    try:
+        tpl = _load_geardock_icon_template(template_path=template_path)
+        if tpl is None:
+            return None
+        bgr = to_bgr(img)
+        if bgr is None:
+            return None
+        h, w = bgr.shape[:2]
+
+        if region is not None:
+            rx0, ry0, rx1, ry1 = [int(v) for v in region]
+            sx0, sy0 = max(0, rx0), max(0, ry0)
+            sx1, sy1 = min(w, rx1), min(h, ry1)
+        else:
+            vp = detect_game_viewport_cv(bgr)
+            if vp is not None and vp.get("rect"):
+                vx, vy, vw, vh = [int(v) for v in vp["rect"]]
+                sx0 = max(0, vx - 10)
+                sy0 = max(0, vy - 10)
+                sx1 = min(w, vx + vw + 10)
+                sy1 = min(h, vy + vh + 10)
+            else:
+                tb = detect_maple_titlebar_cv(bgr)
+                if tb is not None:
+                    tx, ty, tw = [int(v) for v in tb]
+                    sx0 = max(0, tx)
+                    sy0 = max(0, ty)
+                    sx1 = min(w, tx + tw)
+                    sy1 = min(h, ty + int(round(tw * 0.72)))
+                else:
+                    sx0, sy0, sx1, sy1 = 0, 0, w, h
+
+        roi = bgr[sy0:sy1, sx0:sx1]
+        rh_s, rw_s = roi.shape[:2]
+        if rw_s < 28 or rh_s < 24:
+            return None
+
+        th_orig, tw_orig = tpl.shape[:2]
+        best_score = -1.0
+        best_box = None
+        best_scale = 1.0
+        for scale in (0.65, 0.72, 0.80, 0.88, 0.94, 1.00, 1.06, 1.15, 1.25, 1.38, 1.50):
+            mw = max(1, int(round(tw_orig * scale)))
+            mh = max(1, int(round(th_orig * scale)))
+            if mw < 22 or mh < 18 or rw_s < mw or rh_s < mh:
+                continue
+            interp = cv2.INTER_AREA if scale <= 1.0 else cv2.INTER_CUBIC
+            t_rs = cv2.resize(tpl, (mw, mh), interpolation=interp)
+            res = cv2.matchTemplate(roi, t_rs, cv2.TM_CCOEFF_NORMED)
+            _, mx, _, loc = cv2.minMaxLoc(res)
+            mx_f = float(mx)
+            if mx_f > best_score and mx_f >= 0.66:
+                lx, ly = int(loc[0]), int(loc[1])
+                patch = roi[ly:min(rh_s, ly + mh), lx:min(rw_s, lx + mw)]
+                if patch.size == 0:
+                    continue
+                pb, pg, pr = patch[:, :, 0].astype(np.int16), patch[:, :, 1].astype(np.int16), patch[:, :, 2].astype(np.int16)
+                gold_r = float(((pr > 105) & (pg > 75) & (pb < 95) & ((pr - pb) > 30)).mean())
+                dark_r = float(((pr < 55) & (pg < 60) & (pb < 60)).mean())
+                if gold_r >= 0.07 and dark_r >= 0.05:
+                    best_score = mx_f
+                    best_box = (sx0 + lx, sy0 + ly, mw, mh)
+                    best_scale = scale
+
+        if best_box is not None and best_score >= 0.66:
+            bx, by, bw, bh = best_box
+            return {
+                "box": (bx, by, bw, bh),
+                "center": (bx + bw // 2, by + bh // 2),
+                "score": round(best_score, 3),
+                "scale": round(best_scale, 2),
+            }
+        return None
+    except Exception:
+        return None
+
+
+def find_empty_game_click_spot_cv(img, viewport_rect=None, avoid_boxes=None):
+    """
+    Encuentra un espacio vacío (cielo / fondo liso) en la franja superior-media
+    del juego para enfocar MapleStory en ciudad SIN hacer clic en NPCs, portales,
+    baúl/storage, minimapa ni barra de buffs.
+    Devuelve (cx, cy) en coordenadas de `img` o None.
+    """
+    if not CV_AVAILABLE:
+        return None
+    try:
+        bgr = to_bgr(img)
+        if bgr is None:
+            return None
+        hh, ww = bgr.shape[:2]
+
+        gx = gy = gw = gh = 0
+        if viewport_rect is not None and len(viewport_rect) == 4:
+            gx, gy, gw, gh = [int(v) for v in viewport_rect]
+        else:
+            vp = detect_game_viewport_cv(bgr)
+            if vp is not None and vp.get("rect"):
+                gx, gy, gw, gh = [int(v) for v in vp["rect"]]
+            else:
+                tb = detect_maple_titlebar_cv(bgr)
+                if tb is not None:
+                    tx, ty, tw = [int(v) for v in tb]
+                    gx, gy, gw, gh = tx, ty, tw, min(hh - ty, int(round(tw * 0.62)))
+        if gw < 300 or gh < 200:
+            return None
+
+        gx0 = max(0, gx)
+        gy0 = max(0, gy)
+        gx1 = min(ww, gx + gw)
+        gy1 = min(hh, gy + gh)
+        gw, gh = gx1 - gx0, gy1 - gy0
+        if gw < 300 or gh < 200:
+            return None
+
+        gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
+        edges = cv2.Canny(gray, 60, 150)
+
+        norm_avoid = []
+        for ab in (avoid_boxes or ()):
+            if ab and len(ab) == 4:
+                ax, ay, aw, ah = [int(v) for v in ab]
+                if aw > 0 and ah > 0:
+                    norm_avoid.append((ax - 16, ay - 16, ax + aw + 16, ay + ah + 16))
+
+        def _overlaps_avoid(cx, cy):
+            for ax0, ay0, ax1, ay1 in norm_avoid:
+                if ax0 <= cx <= ax1 and ay0 <= cy <= ay1:
+                    return True
+            return False
+
+        bands = (
+            (gx0 + int(gw * 0.27), gx0 + int(gw * 0.68), gy0 + int(gh * 0.13), gy0 + int(gh * 0.34)),
+            (gx0 + int(gw * 0.72), gx0 + int(gw * 0.92), gy0 + int(gh * 0.26), gy0 + int(gh * 0.42)),
+        )
+        half = 16
+        step = 14
+        for bx0, bx1, by0, by1 in bands:
+            bx0, by0 = max(half, bx0), max(half, by0)
+            bx1, by1 = min(ww - half, bx1), min(hh - half, by1)
+            if (bx1 - bx0) < 4 or (by1 - by0) < 4:
+                continue
+            best_energy = None
+            best_pt = None
+            for cy in range(by0, by1 + 1, step):
+                for cx in range(bx0, bx1 + 1, step):
+                    if _overlaps_avoid(cx, cy):
+                        continue
+                    g_patch = gray[cy - half:cy + half, cx - half:cx + half]
+                    e_patch = edges[cy - half:cy + half, cx - half:cx + half]
+                    if g_patch.size == 0:
+                        continue
+                    edge_density = float((e_patch > 0).mean())
+                    luma_std = float(g_patch.std()) / 255.0
+
+                    # Penalizar zonas con texto blanco/amarillo/cian (placas de NPC, baúl, portales, UI)
+                    ux0, ux1 = max(0, cx - 24), min(ww, cx + 24)
+                    uy0, uy1 = max(0, cy - 12), min(hh, cy + 24)
+                    u_patch = bgr[uy0:uy1, ux0:ux1]
+                    if u_patch.size > 0:
+                        ub, ug, ur = u_patch[:, :, 0], u_patch[:, :, 1], u_patch[:, :, 2]
+                        ui_mask = (
+                            ((ur > 210) & (ug > 210) & (ub > 210))
+                            | ((ur > 215) & (ug > 190) & (ub < 90))
+                            | ((ub > 190) & (ug > 200) & (ur < 110))
+                        )
+                        ui_pen = float(ui_mask.mean())
+                    else:
+                        ui_pen = 0.0
+
+                    energy = edge_density * 2.5 + luma_std * 1.2 + ui_pen * 4.0
+                    if best_energy is None or energy < best_energy:
+                        best_energy = energy
+                        best_pt = (int(cx), int(cy))
+            if best_pt is not None:
+                return best_pt
+        return None
+    except Exception:
+        return None

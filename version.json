@@ -1,7 +1,7 @@
 {
-  "version": "1.2.19",
+  "version": "1.2.20",
   "released_at": "2026-12-29",
-  "notes": "Soni3Laws v1.2.19: integra Firebase Cloud Hub 24/7 (https://soni3laws-hub-maxiv.web.app) sin instalaciones extra ni túneles en CocoaPC, con cola offline y capturas comprimidas de error; actualiza Tampermonkey a v5.9 sincronizado a carlos-binance-bot.",
+  "notes": "Soni3Laws v1.2.20: agrega descanso automático en Geardock (Slumbering Kronos) tras volver a ciudad con tecla 1 (espera 5s, busca el icono en toda la pantalla o pulsa U si no está visible, y hace clic en su centro) y clics visuales en espacio vacío dentro de ciudad para evitar NPCs, portales o baúl.",
   "files": [
     "app_live_board.py",
     "support_tools.py",
@@ -24,9 +24,10 @@
     "assets/app_logo.ico",
     "assets/fsr_logo.png",
     "assets/skull_icon.png",
-    "assets/town_buff_f6.png"
+    "assets/town_buff_f6.png",
+    "assets/geardock_icon.png"
   ],
   "exe_file": "Soni3Laws.exe",
-  "exe_url": "https://github.com/Cares310/maplecast-updates/releases/download/v1.2.19/Soni3Laws.exe",
-  "exe_sha256": "208ec14c6a4477a7530234d304bf6d19646c517f32a1d104ecad744c7d30d6c8"
+  "exe_url": "https://github.com/Cares310/maplecast-updates/releases/download/v1.2.20/Soni3Laws.exe",
+  "exe_sha256": "fd31e63387d4b38176de1f9fff11b1e591af0c0ab87f7b1d5c8cf0656313de4a"
 }

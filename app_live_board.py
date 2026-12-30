@@ -205,7 +205,7 @@ LIVE_REFRESH_INTERVAL_SEC = 15.0
 BRIDGE_STALE_SEC = 120.0
 BRIDGE_CMD_TTL_SEC = 180.0
 APP_NAME = "Soni3Laws"
-APP_VERSION = "1.2.19"
+APP_VERSION = "1.2.20"
 REQUIRED_USERSCRIPT_MIN_VER = (5, 6)
 PRIORITY_WATCH_ROUNDS = 2
 MAX_CONSECUTIVE_ABORTED_ROUNDS = 3
@@ -1947,6 +1947,12 @@ class MapleCastLiveBoardApp:
         self.return_town_key1_var = tk.BooleanVar(value=True)
         self._return_town_cache = True
         self.return_town_key1_var.trace_add("write", lambda *_: setattr(self, "_return_town_cache", bool(self.return_town_key1_var.get())))
+        self.rest_in_geardock_var = tk.BooleanVar(value=True)
+        self._rest_in_geardock_cache = True
+        self.rest_in_geardock_var.trace_add("write", lambda *_: setattr(self, "_rest_in_geardock_cache", bool(self.rest_in_geardock_var.get())))
+        self.maple_guide_key_var = tk.StringVar(value="u")
+        self._maple_guide_key_cache = "u"
+        self.maple_guide_key_var.trace_add("write", lambda *_: setattr(self, "_maple_guide_key_cache", _normalize_keybind(self.maple_guide_key_var.get(), "u")))
         self.auto_fsr_var = tk.BooleanVar(value=True)
         self._auto_fsr_cache = True
         self.auto_fsr_var.trace_add("write", lambda *_: setattr(self, "_auto_fsr_cache", bool(self.auto_fsr_var.get())))
@@ -2178,6 +2184,7 @@ class MapleCastLiveBoardApp:
             ("familiar_key", self.familiar_key_var, "f7"),
             ("familiar_summon_key", self.familiar_summon_key_var, "f8"),
             ("town_buff_f6_key", self.town_buff_f6_key_var, "f6"),
+            ("maple_guide_key", self.maple_guide_key_var, "u"),
             ("passive_skill_key", self.passive_skill_key_var, "5"),
         ):
             if k_name in data and str(data[k_name]).strip():
@@ -2194,6 +2201,8 @@ class MapleCastLiveBoardApp:
             self.interval_minutes_var.set(str(data["interval_minutes"]))
         if "return_town_key1" in data:
             self.return_town_key1_var.set(bool(data["return_town_key1"]))
+        if "rest_in_geardock" in data:
+            self.rest_in_geardock_var.set(bool(data["rest_in_geardock"]))
         if "verify_channel_before_cast" in data:
             self.verify_channel_var.set(bool(data["verify_channel_before_cast"]))
         if "lock_mouse_on_cc" in data:
@@ -2302,6 +2311,7 @@ class MapleCastLiveBoardApp:
         self.cfg["familiar_key"] = _normalize_keybind(self.familiar_key_var.get(), "f7")
         self.cfg["familiar_summon_key"] = _normalize_keybind(self.familiar_summon_key_var.get(), "f8")
         self.cfg["town_buff_f6_key"] = _normalize_keybind(self.town_buff_f6_key_var.get(), "f6")
+        self.cfg["maple_guide_key"] = _normalize_keybind(self.maple_guide_key_var.get(), "u")
         self.cfg["auto_town_buff_f6"] = bool(self.auto_town_buff_f6_var.get())
         self.cfg["passive_skill_key"] = _normalize_keybind(self.passive_skill_key_var.get(), "5")
         self.cfg["auto_passive_skill"] = bool(self.auto_passive_skill_var.get())
@@ -2309,6 +2319,7 @@ class MapleCastLiveBoardApp:
         self.cfg["scroll_top"] = bool(self.scroll_top_var.get())
         self.cfg["interval_minutes"] = self.interval_minutes_var.get().strip() or "8:30"
         self.cfg["return_town_key1"] = bool(self.return_town_key1_var.get())
+        self.cfg["rest_in_geardock"] = bool(self.rest_in_geardock_var.get())
         self.cfg["verify_channel_before_cast"] = bool(self.verify_channel_var.get())
         self.cfg["lock_mouse_on_cc"] = bool(self.lock_mouse_on_cc_var.get())
         self.cfg["sound_alarms"] = bool(self.sound_alarms_var.get())
@@ -4015,6 +4026,7 @@ class MapleCastLiveBoardApp:
         pgrid.columnconfigure(1, weight=1)
         for idx_p, (txt_p, var_p) in enumerate((
             ("Volver a ciudad al terminar", self.return_town_key1_var),
+            ("Descansar en Geardock (icono / U)", self.rest_in_geardock_var),
             ("Alarmas sonoras", self.sound_alarms_var),
             ("Verificar todos los canales", self.verify_channel_var),
             ("Bloquear mouse al cambiar CH", self.lock_mouse_on_cc_var),
@@ -10354,8 +10366,12 @@ class MapleCastLiveBoardApp:
             self._prepare_clipboard_for_remote_paste(effective_term)
 
         # Enfocar MapleStory (dispara window.focus en Chrome Remote Desktop -> sincroniza portapapeles)
+        # En ciudad usa espacio vacío visual para no abrir NPCs, portales ni baúl.
         wmap_k = self._get_keybind("_world_map_key_cache", "w")
-        self._click_game_focus_safe(relock=False)
+        if self.current_map_key == "town":
+            self._click_town_empty_space_safe(relock=False)
+        else:
+            self._click_game_focus_safe(relock=False)
         if not self._is_world_map_search_open():
             time.sleep(0.28 if self.current_map_key == "town" else 0.18)
             pydirectinput.press(wmap_k)
@@ -10369,21 +10385,24 @@ class MapleCastLiveBoardApp:
                     time.sleep(0.18)
                     self.dismiss_escape_menu_if_open(context="open_world_map")
                     self.dismiss_npc_dialog_if_open(context="open_world_map")
-                    # Re-clicar en el mismo punto unificado (derecha del centro) solo si hay viewport cacheado
-                    vp_cached = getattr(self, "_cv_game_viewport", None)
-                    safe_pt = None
-                    if isinstance(vp_cached, dict):
-                        if vp_cached.get("center_right_focus"):
-                            safe_pt = (int(vp_cached["center_right_focus"][0]), int(vp_cached["center_right_focus"][1]))
-                        elif vp_cached.get("width", 0) >= 300 and vp_cached.get("height", 0) >= 200:
-                            safe_pt = (
-                                int(vp_cached["left"] + round(vp_cached["width"] * 0.57)),
-                                int(vp_cached["top"] + round(vp_cached["height"] * 0.50)),
-                            )
-                        elif vp_cached.get("hud_focus"):
-                            safe_pt = (int(vp_cached["hud_focus"][0]), int(vp_cached["hud_focus"][1]))
-                    if safe_pt is not None:
-                        pyautogui.click(safe_pt[0], safe_pt[1])
+                    if self.current_map_key == "town":
+                        self._click_town_empty_space_safe(relock=False)
+                    else:
+                        # Re-clicar en el mismo punto unificado (derecha del centro) solo si hay viewport cacheado
+                        vp_cached = getattr(self, "_cv_game_viewport", None)
+                        safe_pt = None
+                        if isinstance(vp_cached, dict):
+                            if vp_cached.get("center_right_focus"):
+                                safe_pt = (int(vp_cached["center_right_focus"][0]), int(vp_cached["center_right_focus"][1]))
+                            elif vp_cached.get("width", 0) >= 300 and vp_cached.get("height", 0) >= 200:
+                                safe_pt = (
+                                    int(vp_cached["left"] + round(vp_cached["width"] * 0.57)),
+                                    int(vp_cached["top"] + round(vp_cached["height"] * 0.50)),
+                                )
+                            elif vp_cached.get("hud_focus"):
+                                safe_pt = (int(vp_cached["hud_focus"][0]), int(vp_cached["hud_focus"][1]))
+                        if safe_pt is not None:
+                            pyautogui.click(safe_pt[0], safe_pt[1])
                     time.sleep(0.12)
                     pydirectinput.press(wmap_k)
                     time.sleep(0.55)
@@ -12093,6 +12112,194 @@ class MapleCastLiveBoardApp:
             self._dismiss_chat_input_if_stuck(context="return_town_fail")
         return False
 
+    def _click_town_empty_space_safe(self, relock=False, avoid_boxes=None):
+        """Busca visualmente un espacio vacío en ciudad (lejos de NPCs, portales, baúl y HUD) y hace clic ahí."""
+        if CV_VISION and vision_cv is not None and hasattr(vision_cv, "find_empty_game_click_spot_cv"):
+            try:
+                full_img, fx0, fy0 = self._grab_full_screen_for_cv()
+                excl = self._get_own_window_rects(fx0, fy0)
+                bgr = vision_cv._mask_excluded_rects(vision_cv.to_bgr(full_img), excl)
+                vp_rel = None
+                vp_cached = getattr(self, "_cv_game_viewport", None)
+                if isinstance(vp_cached, dict) and vp_cached.get("width", 0) >= 300 and vp_cached.get("height", 0) >= 200:
+                    vp_rel = (
+                        int(vp_cached["left"] - fx0),
+                        int(vp_cached["top"] - fy0),
+                        int(vp_cached["width"]),
+                        int(vp_cached["height"]),
+                    )
+                rel_avoid = []
+                for ab in (avoid_boxes or ()):
+                    if ab and len(ab) == 4:
+                        rel_avoid.append((int(ab[0] - fx0), int(ab[1] - fy0), int(ab[2]), int(ab[3])))
+                pt = vision_cv.find_empty_game_click_spot_cv(bgr, viewport_rect=vp_rel, avoid_boxes=rel_avoid or None)
+                if pt is not None:
+                    sx, sy = int(fx0 + pt[0]), int(fy0 + pt[1])
+                    if relock:
+                        self._click_and_relock(sx, sy)
+                    else:
+                        pyautogui.moveTo(sx, sy, duration=0.04)
+                        pyautogui.click(sx, sy)
+                    return (sx, sy)
+            except Exception:
+                pass
+        return self._click_game_focus_safe(relock=relock)
+
+    def _locate_geardock_icon_live(self):
+        """Localiza el icono de Geardock en toda la ventana del juego (posición variable por cuenta)."""
+        if not CV_VISION or vision_cv is None or not hasattr(vision_cv, "detect_geardock_icon_cv"):
+            return None
+        try:
+            full_img, fx0, fy0 = self._grab_full_screen_for_cv()
+            excl = self._get_own_window_rects(fx0, fy0)
+            bgr = vision_cv._mask_excluded_rects(vision_cv.to_bgr(full_img), excl)
+            info = None
+            vp = vision_cv.detect_game_viewport_cv(bgr)
+            if vp is not None and vp.get("rect"):
+                gx, gy, gw, gh = [int(v) for v in vp["rect"]]
+                info = vision_cv.detect_geardock_icon_cv(
+                    bgr,
+                    region=(max(0, gx - 10), max(0, gy - 10), gx + gw + 10, gy + gh + 10),
+                )
+            if info is None:
+                info = vision_cv.detect_geardock_icon_cv(bgr, region=None)
+            if info is not None and info.get("box") and info.get("center"):
+                bx, by, bw, bh = [int(v) for v in info["box"]]
+                cx, cy = [int(v) for v in info["center"]]
+                return {
+                    "box": (fx0 + bx, fy0 + by, bw, bh),
+                    "center": (fx0 + cx, fy0 + cy),
+                    "score": info.get("score", 0.0),
+                    "scale": info.get("scale", 1.0),
+                }
+        except Exception:
+            pass
+        return None
+
+    def _is_already_in_geardock_live(self):
+        """Comprueba por OCR del minimapa si el personaje ya se encuentra en Geardock (Slumbering Kronos)."""
+        try:
+            _, mm_txt = self._capture_minimap_state()
+            txt = str(mm_txt or "").strip()
+            if not txt:
+                return False
+            low = txt.lower()
+            if "geardock" in low or "slumbering kronos" in low:
+                return True
+            from map_memory import is_name_match
+            for ln in re.split(r"[\r\n]+", txt):
+                s = ln.strip()
+                if s and (is_name_match(s, "Geardock", min_score=0.80) or is_name_match(s, "Slumbering Kronos", min_score=0.80)):
+                    return True
+        except Exception:
+            pass
+        return False
+
+    def go_to_geardock_rest_town(self, wait_sec=5.0):
+        """Tras llegar a la ciudad con tecla 1, espera 5s, busca el icono de Geardock (o pulsa 'U' si no se ve) y hace clic en su centro."""
+        if not getattr(self, "_rest_in_geardock_cache", True) or self.stop_requested:
+            return False
+
+        if self._is_already_in_geardock_live():
+            self.current_map_key = "town"
+            self.current_map_label = "Geardock"
+            self.log_event("🏙️ Ya está en Geardock (Slumbering Kronos).")
+            return True
+
+        wait_total = max(0.0, float(wait_sec or 0.0))
+        if wait_total > 0.0:
+            self.set_status("⏳ Esperando 5s en ciudad antes de ir a Geardock...", "#94A3B8")
+            rem = wait_total
+            while rem > 0.0:
+                if self.stop_requested:
+                    return False
+                step = min(0.25, rem)
+                time.sleep(step)
+                rem -= step
+
+        if self.stop_requested:
+            return False
+
+        # Pasada 1: buscar icono en pantalla SIN pulsar 'U'
+        pressed_u = False
+        info = self._locate_geardock_icon_live()
+        if info is None and not self.stop_requested:
+            time.sleep(0.25)
+            info = self._locate_geardock_icon_live()
+
+        # Pasada 2: SOLO si no se vio en pantalla, pulsar 'U' y volver a buscar
+        if info is None and not self.stop_requested:
+            pressed_u = True
+            guide_k = self._get_keybind("_maple_guide_key_cache", "u")
+            self.log_event(f"🧭 Icono de Geardock no visible -> pulsando '{guide_k.upper()}' para mostrarlo...")
+            self._click_town_empty_space_safe(relock=False)
+            time.sleep(0.12)
+            pydirectinput.press(guide_k)
+            time.sleep(0.75)
+            for attempt in range(2):
+                if self.stop_requested:
+                    break
+                info = self._locate_geardock_icon_live()
+                if info is not None:
+                    break
+                if attempt == 0:
+                    time.sleep(0.35)
+
+        if self.stop_requested:
+            return False
+
+        if info is None:
+            if pressed_u and not self.stop_requested:
+                pydirectinput.press("esc")
+                time.sleep(0.20)
+                self.dismiss_escape_menu_if_open(context="geardock_not_found")
+            self.log_event("🏠 No se localizó el icono de Geardock -> esperando en la ciudad de tecla 1.")
+            return False
+
+        before_feat = self._capture_minimap_features()
+        cx, cy = int(info["center"][0]), int(info["center"][1])
+        self.set_status("🏙️ Viajando a Geardock (ciudad de descanso)...", "#38BDF8")
+        pyautogui.moveTo(cx, cy, duration=0.05)
+        pyautogui.click(cx, cy)
+
+        loaded, saw_dark = self.wait_for_screen_load(min_wait=0.8, max_wait=3.5, post_bright_wait=0.25, return_saw_dark=True)
+        after_feat, after_txt = self._capture_minimap_state()
+        arrived = bool(saw_dark)
+        if not arrived and after_txt:
+            low_after = str(after_txt).lower()
+            if "geardock" in low_after or "slumbering kronos" in low_after:
+                arrived = True
+            else:
+                try:
+                    from map_memory import is_name_match
+                    if any(
+                        is_name_match(ln.strip(), "Geardock", min_score=0.80)
+                        or is_name_match(ln.strip(), "Slumbering Kronos", min_score=0.80)
+                        for ln in re.split(r"[\r\n]+", str(after_txt)) if ln.strip()
+                    ):
+                        arrived = True
+                except Exception:
+                    pass
+        if not arrived and before_feat is not None and after_feat is not None and CV_VISION and vision_cv is not None:
+            if vision_cv.compare_minimap_features_cv(before_feat, after_feat) < 0.85:
+                arrived = True
+
+        if loaded and arrived:
+            self.current_map_key = "town"
+            self.current_map_label = "Geardock"
+            if after_feat is not None:
+                self._map_brain.learn("town", "Geardock", after_feat)
+            self.update_memory_badge()
+            self.log_event("🏙️ Llegada a Geardock (Slumbering Kronos) confirmada -> esperando próxima ronda.")
+            return True
+
+        if pressed_u and not self.stop_requested:
+            pydirectinput.press("esc")
+            time.sleep(0.20)
+            self.dismiss_escape_menu_if_open(context="geardock_click_fail")
+        self.log_event("⚠️ Se hizo clic en Geardock pero no se confirmó cambio de mapa -> esperando en ciudad actual.")
+        return False
+
     # ------------------------------------------------------------------
     # Recarga Automática de Familiares (solo temporizador horario persistente)
     # ------------------------------------------------------------------
@@ -12437,7 +12644,7 @@ class MapleCastLiveBoardApp:
             return False
 
         self.dismiss_escape_menu_if_open(context="town_buff_f6")
-        self._click_game_focus_safe(relock=False)
+        self._click_town_empty_space_safe(relock=False)
         time.sleep(0.10)
         pydirectinput.press(buff_k)
         time.sleep(0.65)
@@ -13169,6 +13376,8 @@ class MapleCastLiveBoardApp:
         if (handled > 0 or (was_in_town and self.current_map_key != "town")) and not self.stop_requested:
             time.sleep(0.45)
             ok_ret = self.return_to_town_key1()
+            if ok_ret and not self.stop_requested and (self.next_cycle_timestamp - time.time()) > 15:
+                self.go_to_geardock_rest_town()
             if not ok_ret and not self.stop_requested:
                 self._reset_game_screen_clean(context="town_fsr_return_fail")
             self.log_event("🏠 FSR desde ciudad completado -> de vuelta en ciudad esperando próxima ronda.")
@@ -13919,7 +14128,8 @@ class MapleCastLiveBoardApp:
                         )
                         self._reset_game_screen_clean(context="deep_recovery")
                         if self._return_town_cache and not self.stop_requested:
-                            self.return_to_town_key1()
+                            if self.return_to_town_key1() and not self.stop_requested:
+                                self.go_to_geardock_rest_town()
                     else:
                         self.set_status("⚠️ Ronda detenida tras demasiados errores consecutivos.", "#F8312F")
                         self.log_event(
@@ -13934,7 +14144,9 @@ class MapleCastLiveBoardApp:
                             visited_count += fsr_extra
 
                     if visited_count > 0 and self._return_town_cache:
-                        self.return_to_town_key1()
+                        ok_town = self.return_to_town_key1()
+                        if ok_town and not self.stop_requested:
+                            self.go_to_geardock_rest_town()
                         if not self.stop_requested:
                             self.check_and_activate_town_buff_f6()
                         try:
