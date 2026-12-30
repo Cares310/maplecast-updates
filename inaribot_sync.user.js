@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         InariBot to Soni3Laws Live Bridge
 // @namespace    http://tampermonkey.net/
-// @version      5.11
+// @version      5.12
 // @description  Extrae en tiempo real regiones, mapas (incl. Burning y etiquetas <Main Process 1> sin escapar), canales (CH.1-31), solicitudes FSR (priorizando ChXX explícito), alertas rojas/quejas, SOS y separación estricta por cuenta/worker (incl. workers vacíos/PAUSED como SALUS 0 maps · 0 ch) desde inaribot.io/worker y pulsa automáticamente ✓ +FSR (.fsr-row .fa) de forma instantánea (long-poll) SOLO dentro de la sección del worker correspondiente.
 // @author       MaxiV Studio
 // @updateURL    https://raw.githubusercontent.com/Cares310/maplecast-updates/main/inaribot_sync.user.js
@@ -11,12 +11,13 @@
 // @grant        GM_xmlhttpRequest
 // @grant        GM_getValue
 // @grant        GM_setValue
+// @grant        unsafeWindow
 // @connect      127.0.0.1
 // @connect      localhost
 // @connect      identitytoolkit.googleapis.com
 // @connect      securetoken.googleapis.com
 // @connect      firestore.googleapis.com
-// @run-at       document-idle
+// @run-at       document-start
 // ==/UserScript==
 
 (function() {
@@ -626,7 +627,7 @@
         const primary = workers.find(w => w.maps.length > 0) || workers[0];
 
         return {
-            source: "inaribot_dom_v5.11",
+            source: "inaribot_dom_v5.12",
             timestamp: Date.now(),
             worker: primary.name,
             maps: primary.maps,
@@ -1267,6 +1268,8 @@
             return "";
         }
 
+        let lastDetailedMistakePushAt = 0;
+
         function pushMistakesFromRecords(list, workerFallback, pageLabel) {
             const nowSec = Date.now() / 1000;
             const pgKey = String(pageLabel || "admin").toLowerCase().replace(/[^a-z0-9]/g, "").slice(0, 24) || "admin";
@@ -1280,6 +1283,7 @@
                 const mk = ml.toLowerCase().replace(/[^a-z0-9]/g, "");
                 const ch = String(rec.channel || "").slice(0, 16);
                 if (isWorkerRosterRow(ml, detail, ch)) return;
+                if (ml || ch) lastDetailedMistakePushAt = Date.now();
                 const customer = String(rec.customer || "").slice(0, 64);
                 const kind = String(rec.kind || "retap").slice(0, 32);
                 const docId = rec.id
@@ -1294,6 +1298,37 @@
                     detail,
                 });
             });
+        }
+
+        function checkRetapsTodayDelta(afk_cards, worker) {
+            try {
+                const rawVal = afk_cards && afk_cards["Retaps today"];
+                if (rawVal === undefined || rawVal === null || rawVal === "") return;
+                const count = parseInt(String(rawVal).replace(/[^\d]/g, ""), 10);
+                if (!Number.isFinite(count) || count < 0) return;
+                const d = new Date();
+                const today = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+                let prev = null;
+                try {
+                    const saved = typeof GM_getValue === "function" ? GM_getValue("s3l_retaps_today_state", "") : "";
+                    if (saved) prev = JSON.parse(saved);
+                } catch (_e) { prev = null; }
+                const sameDay = Boolean(prev && prev.date === today && typeof prev.count === "number");
+                if (sameDay && count > prev.count && (Date.now() - lastDetailedMistakePushAt) > 45000) {
+                    const ts = Date.now() / 1000;
+                    const w = String(worker || "Inti").slice(0, 48);
+                    const detail = `Retap detectado en Inari Admin (Retaps today: ${prev.count} → ${count}). Abre Audit/Session Log o pulsa Refresh para mapa y canal.`;
+                    const docId = makeId("retap_cnt", `${today}|${w}|${count}`);
+                    fsPatch("s3l_inari_mistakes", docId, {
+                        ts, worker: w, kind: "retap", shift: classifyShiftLocal(ts),
+                        map_key: "", map_label: "", channel: "", customer: "",
+                        detail,
+                    });
+                }
+                if (typeof GM_setValue === "function") {
+                    GM_setValue("s3l_retaps_today_state", JSON.stringify({ date: today, count }));
+                }
+            } catch (_e) {}
         }
 
         function scrapeAndPush(force) {
@@ -1360,6 +1395,7 @@
             fsPatch("s3l_inari_snapshots", snapId, snapData, () => {
                 showAdminBadge(`🟢 Cloud Hub en vivo (${page})`, "#69F0AE", true);
             });
+            checkRetapsTodayDelta(afk_cards, worker);
             if (parsedRows.length) pushMistakesFromRecords(parsedRows, worker, page);
         }
 
@@ -1402,18 +1438,104 @@
             Object.values(data).forEach(v => { if (v && typeof v === "object") walkJson(v, workerFb, out, depth + 1); });
         }
 
+        if (Array.isArray(window.__s3lPendingApiRecords) && window.__s3lPendingApiRecords.length) {
+            const queued = window.__s3lPendingApiRecords.splice(0, window.__s3lPendingApiRecords.length);
+            pushMistakesFromRecords(queued, detectWorker(), detectSection());
+        }
+        window.__s3lAdminPushMistakes = (recs) => pushMistakesFromRecords(recs, detectWorker(), detectSection());
+        window.__s3lAdminDetectWorker = detectWorker;
+        window.__s3lAdminIsWorkerRosterRow = isWorkerRosterRow;
+        window.__s3lAdminIsAggregateShiftSummaryRow = isAggregateShiftSummaryRow;
+
+        showAdminBadge("🟡 Cloud Hub iniciando (clic p/config)", "#FFD54F", true);
+        setTimeout(() => scrapeAndPush(true), 2000);
+        setInterval(() => scrapeAndPush(false), 15000);
+        console.log("[Soni3Laws Live Bridge v5.12] Modo Admin Firebase activo ->", FB_PROJECT_ID);
+    }
+
+    function isInterestingAdminUrl(u) {
+        return /(admin|worker|afk|retap|recast|mistake|shift|audit|report|session|log)/i.test(String(u || "")) && !/googleapis\.com|127\.0\.0\.1|localhost/i.test(String(u || ""));
+    }
+    function isAggregateSummaryObjEarly(data) {
+        const keys = Object.keys(data || {}).map(k => k.toLowerCase());
+        return keys.some(k => ["worst_day", "worstday", "best_day", "bestday", "complained_pct", "complainedpct", "shift_summary", "shiftsummary", "cashier_marks", "cashiermarks", "total_mistakes"].includes(k));
+    }
+    function walkJsonAdmin(data, workerFb, out, depth, parentKey) {
+        if (!data || depth > 6 || out.length >= 60) return;
+        if (Array.isArray(data)) {
+            data.forEach(x => walkJsonAdmin(x, workerFb, out, depth + 1, parentKey));
+            return;
+        }
+        if (typeof data !== "object") return;
+        if (isAggregateSummaryObjEarly(data)) return;
+        const pKey = String(parentKey || "").toLowerCase();
+        const kwRx = /(retap|recast|mistake|cashier|missed|complain|report|audit)/;
+        const blob = (Object.keys(data).join(" ") + " " + Object.values(data).filter(v => typeof v === "string").join(" ")).toLowerCase();
+        if (kwRx.test(blob) || kwRx.test(pKey)) {
+            const ml = String(data.map_name || data.mapName || data.map || data.area || data.location || "").trim();
+            const chRaw = String(data.channel || data.ch || data.channel_num || data.channelNumber || "");
+            const cm = chRaw.match(/(\d{1,2})/);
+            const chVal = cm && Number(cm[1]) >= 1 && Number(cm[1]) <= 31 ? cm[1] : "";
+            const tsRaw = data.at || data.ts || data.timestamp || data.created_at || data.createdAt || data.time || data.date;
+            let ts = Date.now() / 1000;
+            let hasRealTs = false;
+            if (typeof tsRaw === "number" && tsRaw > 1e9) { ts = tsRaw > 1e12 ? tsRaw / 1000 : tsRaw; hasRealTs = true; }
+            else if (typeof tsRaw === "string" && !isNaN(Date.parse(tsRaw))) { ts = Date.parse(tsRaw) / 1000; hasRealTs = true; }
+            const detail = String(data.detail || data.reason || data.message || data.note || data.action || "").trim();
+            const isAgg = typeof window.__s3lAdminIsAggregateShiftSummaryRow === "function"
+                ? window.__s3lAdminIsAggregateShiftSummaryRow(detail)
+                : /\/day\b|cashier marks|\bbefore\)|%\s*\(was\b|\bworst day\b|\bbest day\b/i.test(detail);
+            const isRoster = typeof window.__s3lAdminIsWorkerRosterRow === "function"
+                ? window.__s3lAdminIsWorkerRosterRow(ml, detail, chVal)
+                : (ml.split(",").length >= 3);
+            if (!isAgg && !isRoster && (hasRealTs || data.id) && (ml || chVal || detail)) {
+                const kindBlob = `${pKey} ${blob}`;
+                out.push({
+                    id: data.id, ts, hasRealTs,
+                    worker: data.worker || data.worker_name || data.workerName || data.caster || workerFb,
+                    map_label: ml, channel: chVal,
+                    customer: data.customer || data.client || data.user || data.username || data.ign || "",
+                    kind: /cashier|missed/.test(kindBlob) ? "cashier_mark" : (/report/.test(kindBlob) ? "report" : (/audit/.test(kindBlob) ? "audit" : "retap")),
+                    detail: detail || (ml ? `${ml}${chVal ? ` CH.${chVal}` : ""}` : ""),
+                });
+                return;
+            }
+        }
+        Object.keys(data).forEach(k => {
+            const v = data[k];
+            if (v && typeof v === "object") walkJsonAdmin(v, workerFb, out, depth + 1, k);
+        });
+    }
+
+    function installEarlyAdminNetworkHooks() {
+        const pageWin = (typeof unsafeWindow !== "undefined" ? unsafeWindow : window);
+        if (pageWin.__s3lAdminHooksInstalled) return;
+        pageWin.__s3lAdminHooksInstalled = true;
+        window.__s3lPendingApiRecords = window.__s3lPendingApiRecords || [];
+
+        const handleJson = (data) => {
+            try {
+                const workerFb = typeof window.__s3lAdminDetectWorker === "function" ? window.__s3lAdminDetectWorker() : "";
+                const out = [];
+                walkJsonAdmin(data, workerFb, out, 0, "");
+                if (!out.length) return;
+                if (typeof window.__s3lAdminPushMistakes === "function") {
+                    window.__s3lAdminPushMistakes(out);
+                } else {
+                    window.__s3lPendingApiRecords.push(...out.slice(0, 60));
+                }
+            } catch (_e) {}
+        };
+
         try {
-            const origFetch = window.fetch;
+            const origFetch = pageWin.fetch;
             if (typeof origFetch === "function") {
-                window.fetch = function() {
+                pageWin.fetch = function() {
                     const reqUrl = typeof arguments[0] === "string" ? arguments[0] : (arguments[0]?.url || "");
                     return origFetch.apply(this, arguments).then(resp => {
                         try {
-                            if (resp && resp.ok && isInterestingUrl(reqUrl) && String(resp.headers.get("content-type") || "").includes("json")) {
-                                resp.clone().json().then(d => {
-                                    const out = []; walkJson(d, detectWorker(), out, 0);
-                                    if (out.length) pushMistakesFromRecords(out, detectWorker(), detectSection());
-                                }).catch(() => {});
+                            if (resp && resp.ok && isInterestingAdminUrl(reqUrl) && String(resp.headers.get("content-type") || "").includes("json")) {
+                                resp.clone().json().then(handleJson).catch(() => {});
                             }
                         } catch (_e) {}
                         return resp;
@@ -1422,40 +1544,69 @@
             }
         } catch (_e) {}
 
-        showAdminBadge("🟡 Cloud Hub iniciando (clic p/config)", "#FFD54F", true);
-        setTimeout(() => scrapeAndPush(true), 2000);
-        setInterval(() => scrapeAndPush(false), 15000);
-        console.log("[Soni3Laws Live Bridge v5.11] Modo Admin Firebase activo ->", FB_PROJECT_ID);
+        try {
+            const origOpen = pageWin.XMLHttpRequest && pageWin.XMLHttpRequest.prototype.open;
+            const origSend = pageWin.XMLHttpRequest && pageWin.XMLHttpRequest.prototype.send;
+            if (typeof origOpen === "function" && typeof origSend === "function") {
+                pageWin.XMLHttpRequest.prototype.open = function(method, url) {
+                    this.__s3lUrl = url;
+                    return origOpen.apply(this, arguments);
+                };
+                pageWin.XMLHttpRequest.prototype.send = function() {
+                    this.addEventListener("load", function() {
+                        try {
+                            const url = this.__s3lUrl || "";
+                            const ct = String(this.getResponseHeader && this.getResponseHeader("content-type") || "");
+                            if (this.status >= 200 && this.status < 300 && isInterestingAdminUrl(url) && ct.includes("json") && this.responseText) {
+                                handleJson(JSON.parse(this.responseText));
+                            }
+                        } catch (_e) {}
+                    });
+                    return origSend.apply(this, arguments);
+                };
+            }
+        } catch (_e) {}
+    }
+
+    function onDomReady(fn) {
+        if (document.readyState !== "loading" && document.body) {
+            fn();
+        } else {
+            window.addEventListener("DOMContentLoaded", fn, { once: true });
+        }
     }
 
     if (isAdminPage()) {
-        startAdminCloudHubBridge();
+        installEarlyAdminNetworkHooks();
+        onDomReady(() => startAdminCloudHubBridge());
     } else {
-        const observer = new MutationObserver(() => {
-            scheduleSync();
-            pollBridgeCommandsThrottled();
-        });
-        observer.observe(document.body, {
-            childList: true,
-            subtree: true,
-            characterData: true,
-            attributes: true,
-            attributeFilter: ["class", "style"],
-        });
-
-        if (typeof document.addEventListener === "function") {
-            document.addEventListener("visibilitychange", () => {
-                if (!document.hidden) pollBridgeCommands();
+        onDomReady(() => {
+            const observer = new MutationObserver(() => {
+                scheduleSync();
+                pollBridgeCommandsThrottled();
             });
-        }
-        if (typeof window.addEventListener === "function") {
-            window.addEventListener("focus", () => pollBridgeCommands());
-        }
+            observer.observe(document.body, {
+                childList: true,
+                subtree: true,
+                characterData: true,
+                attributes: true,
+                attributeFilter: ["class", "style"],
+            });
 
-        setInterval(() => sendSync(false), 2500);
-        setInterval(pollBridgeCommands, 1500);
-        startCommandLongPoll();
-        setTimeout(() => sendSync(true), 800);
-        console.log("[Soni3Laws Live Bridge v5.11] Listo en inaribot.io/worker -> 127.0.0.1:8766 (long-poll instantáneo + FSR .fsr-row .fa)");
+            if (typeof document.addEventListener === "function") {
+                document.addEventListener("visibilitychange", () => {
+                    if (!document.hidden) pollBridgeCommands();
+                });
+            }
+            if (typeof window.addEventListener === "function") {
+                window.addEventListener("focus", () => pollBridgeCommands());
+            }
+
+            setInterval(() => sendSync(false), 2500);
+            setInterval(pollBridgeCommands, 1500);
+            startCommandLongPoll();
+            setTimeout(() => sendSync(true), 800);
+            console.log("[Soni3Laws Live Bridge v5.12] Listo en inaribot.io/worker -> 127.0.0.1:8766 (long-poll instantáneo + FSR .fsr-row .fa)");
+        });
     }
 })();
