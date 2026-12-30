@@ -1,7 +1,7 @@
 {
-  "version": "1.2.21",
+  "version": "1.2.22",
   "released_at": "2026-12-30",
-  "notes": "Soni3Laws v1.2.21: telemetria de impacto cero para juego y escritorio remoto (cc_open_ms, cc_switch_sec, cc_attempts, saw_dark, stream_frozen, tp_sec, p50/p95, remote_status), ping de red + CPU/RAM, verify_meta forense en cada casteo y hardening de Firebase Cloud Hub.",
+  "notes": "Soni3Laws v1.2.22: encadenamiento inteligente de canales (order_channels_for_chaining) para empezar cada mapa por el canal actual y terminar en un canal compartido con el siguiente mapa, ahorrando cambios de canal sin acortar esperas ni arriesgar precision.",
   "files": [
     "app_live_board.py",
     "support_tools.py",
@@ -28,6 +28,6 @@
     "assets/geardock_icon.png"
   ],
   "exe_file": "Soni3Laws.exe",
-  "exe_url": "https://github.com/Cares310/maplecast-updates/releases/download/v1.2.21/Soni3Laws.exe",
-  "exe_sha256": "e67ecd676465fe8384d16dc5ecb3cf8ee606cfdb3f2eca3e9eca4660b2aa7534"
+  "exe_url": "https://github.com/Cares310/maplecast-updates/releases/download/v1.2.22/Soni3Laws.exe",
+  "exe_sha256": "9ce7c52262222a94867f7046b3e438b565bbf3aeb395e035c727ae4c0b824bd3"
 }

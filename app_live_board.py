@@ -205,7 +205,7 @@ LIVE_REFRESH_INTERVAL_SEC = 15.0
 BRIDGE_STALE_SEC = 120.0
 BRIDGE_CMD_TTL_SEC = 180.0
 APP_NAME = "Soni3Laws"
-APP_VERSION = "1.2.21"
+APP_VERSION = "1.2.22"
 REQUIRED_USERSCRIPT_MIN_VER = (5, 6)
 PRIORITY_WATCH_ROUNDS = 2
 MAX_CONSECUTIVE_ABORTED_ROUNDS = 3
@@ -1725,6 +1725,62 @@ class MapMemoryBrain:
         if best_sc >= min_score and (margin >= 0.05 or best_sc >= 0.78):
             return {"key": best_k, "label": best_lbl, "score": float(best_sc), "margin": float(margin)}
         return None
+
+
+def order_channels_for_chaining(pending_chs, current_ch=None, next_map_chs=None):
+    """Ordena los canales pendientes de un mapa sin alterar el conjunto:
+    1) Deduplica preservando orden original.
+    2) Si current_ch esta en pending_chs, lo coloca primero para evitar 1 cambio de canal al llegar.
+    3) Entre los restantes, si alguno coincide con next_map_chs, lo coloca al final para encadenar con el proximo mapa.
+    """
+    chs = []
+    seen = set()
+    for raw in (pending_chs or ()):
+        try:
+            v = int(raw)
+        except (TypeError, ValueError):
+            continue
+        if v not in seen:
+            seen.add(v)
+            chs.append(v)
+    if len(chs) <= 1:
+        return chs
+
+    cur_int = None
+    if current_ch not in (None, "", "None"):
+        try:
+            cur_int = int(current_ch)
+        except (TypeError, ValueError):
+            cur_int = None
+
+    next_set = set()
+    for raw in (next_map_chs or ()):
+        try:
+            next_set.add(int(raw))
+        except (TypeError, ValueError):
+            continue
+
+    start_ch = None
+    remaining = list(chs)
+    if cur_int is not None and cur_int in remaining:
+        start_ch = cur_int
+        remaining.remove(cur_int)
+
+    end_ch = None
+    if remaining and next_set:
+        for cand in remaining:
+            if cand in next_set:
+                end_ch = cand
+                remaining.remove(cand)
+                break
+
+    out = []
+    if start_ch is not None:
+        out.append(start_ch)
+    out.extend(remaining)
+    if end_ch is not None:
+        out.append(end_ch)
+    return out
 
 
 class MapleCastLiveBoardApp:
@@ -13550,7 +13606,7 @@ class MapleCastLiveBoardApp:
         base_for_search = re.sub(r'^burning\s+', '', row["label"], flags=re.IGNORECASE)
         return re.sub(r'\s+', '', base_for_search)
 
-    def _execute_live_map_entry(self, ent, is_retry=False):
+    def _execute_live_map_entry(self, ent, is_retry=False, next_map_channels=None):
         """Ejecuta el viaje y casteo de canales para un mapa; devuelve 'OK', 'SKIPPED', 'STOPPED', 'ERROR_MAP' o 'ERROR_CHANNEL'."""
         with self._entries_lock:
             self._current_active_key = ent.key
@@ -13668,8 +13724,16 @@ class MapleCastLiveBoardApp:
             self._safe_ui(self.refresh_treeview)
             return "ERROR_MAP"
 
-        # 2. Recorrer canales pendientes en el mismo orden exacto que muestra la web / app
-        ordered_channels = list(pending_chs)
+        # 2. Recorrer canales pendientes encadenando canal actual (inicio) y proximo mapa (final) sin riesgo
+        ordered_channels = order_channels_for_chaining(
+            pending_chs,
+            current_ch=getattr(self, "current_channel", None),
+            next_map_chs=next_map_channels,
+        )
+        if ordered_channels != list(pending_chs):
+            self.log_event(
+                f"⚡ Encadenado CH en {ent.label}: {list(pending_chs)} -> {ordered_channels}"
+            )
         failed_chs = []
         cast_ok_chs = set()
         map_ch_consec_fail = 0
@@ -13983,6 +14047,7 @@ class MapleCastLiveBoardApp:
                         if not remaining_pending:
                             break
                         ent = remaining_pending[0]
+                        next_map_chs = list(remaining_pending[1].channels) if len(remaining_pending) >= 2 else None
 
                     self._check_and_finish_current_map_after_menu()
                     if self.stop_requested:
@@ -13997,7 +14062,7 @@ class MapleCastLiveBoardApp:
                         break
 
                     try:
-                        outcome = self._execute_live_map_entry(ent, is_retry=False)
+                        outcome = self._execute_live_map_entry(ent, is_retry=False, next_map_channels=next_map_chs)
                     except Exception as map_ex:
                         if getattr(self, "_metrics", None) is not None:
                             self._metrics.record_incident("exception")
