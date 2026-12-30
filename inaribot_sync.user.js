@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         InariBot to Soni3Laws Live Bridge
 // @namespace    http://tampermonkey.net/
-// @version      5.12
+// @version      5.13
 // @description  Extrae en tiempo real regiones, mapas (incl. Burning y etiquetas <Main Process 1> sin escapar), canales (CH.1-31), solicitudes FSR (priorizando ChXX explícito), alertas rojas/quejas, SOS y separación estricta por cuenta/worker (incl. workers vacíos/PAUSED como SALUS 0 maps · 0 ch) desde inaribot.io/worker y pulsa automáticamente ✓ +FSR (.fsr-row .fa) de forma instantánea (long-poll) SOLO dentro de la sección del worker correspondiente.
 // @author       MaxiV Studio
 // @updateURL    https://raw.githubusercontent.com/Cares310/maplecast-updates/main/inaribot_sync.user.js
@@ -627,7 +627,7 @@
         const primary = workers.find(w => w.maps.length > 0) || workers[0];
 
         return {
-            source: "inaribot_dom_v5.12",
+            source: "inaribot_dom_v5.13",
             timestamp: Date.now(),
             worker: primary.name,
             maps: primary.maps,
@@ -1100,8 +1100,45 @@
         let fbToken = "";
         let fbRefresh = "";
         let fbExp = 0;
+        let fbCachedEmail = "";
+        let fbAuthInFlight = false;
+        let fbWaiters = [];
+        let fbAuthBackoffUntil = 0;
         let lastSig = "";
         let lastSentAt = 0;
+
+        function loadTokenCache(email) {
+            try {
+                const raw = typeof GM_getValue === "function" ? GM_getValue("s3l_fb_token_cache", "") : "";
+                if (!raw) return;
+                const obj = JSON.parse(raw);
+                if (obj && obj.email === email) {
+                    fbCachedEmail = email;
+                    fbToken = String(obj.idToken || "");
+                    fbRefresh = String(obj.refreshToken || "");
+                    fbExp = Number(obj.exp || 0);
+                }
+            } catch (_e) {}
+        }
+        function saveTokenCache(email) {
+            try {
+                if (typeof GM_setValue === "function") {
+                    GM_setValue("s3l_fb_token_cache", JSON.stringify({
+                        email,
+                        idToken: fbToken,
+                        refreshToken: fbRefresh,
+                        exp: fbExp,
+                    }));
+                }
+            } catch (_e) {}
+        }
+        function clearTokenCache() {
+            fbToken = ""; fbRefresh = ""; fbExp = 0; fbCachedEmail = "";
+            fbAuthBackoffUntil = 0;
+            try {
+                if (typeof GM_setValue === "function") GM_setValue("s3l_fb_token_cache", "");
+            } catch (_e) {}
+        }
 
         function toFsVal(v) {
             if (v === null || v === undefined) return { nullValue: null };
@@ -1145,24 +1182,46 @@
                         GM_setValue("s3l_fb_email", em.trim());
                         GM_setValue("s3l_fb_pass", pw);
                     }
-                    fbToken = ""; fbRefresh = ""; fbExp = 0;
+                    clearTokenCache();
                     scrapeAndPush(true);
                 };
             }
         }
 
         function ensureFbToken(cb) {
-            const now = Date.now() / 1000;
-            if (fbToken && now < fbExp - 180) { cb(fbToken); return; }
             const creds = getCreds();
             if (!creds.email || !creds.password) {
                 showAdminBadge("⚙️ Clic aquí para configurar Cloud Hub", "#FFD54F", true);
                 return;
             }
-            const url = fbRefresh
+            if (fbCachedEmail !== creds.email) {
+                loadTokenCache(creds.email);
+            }
+            const nowSec = Date.now() / 1000;
+            if (fbToken && nowSec < fbExp - 180) {
+                cb(fbToken);
+                return;
+            }
+            if (Date.now() < fbAuthBackoffUntil) {
+                return;
+            }
+            fbWaiters.push(cb);
+            if (fbAuthInFlight) {
+                return;
+            }
+            fbAuthInFlight = true;
+
+            const isRef = Boolean(fbRefresh);
+            const url = isRef
                 ? `https://securetoken.googleapis.com/v1/token?key=${FB_API_KEY}`
                 : `https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=${FB_API_KEY}`;
-            const isRef = Boolean(fbRefresh);
+
+            const flushWaiters = (tok) => {
+                const queue = fbWaiters.splice(0, fbWaiters.length);
+                fbAuthInFlight = false;
+                if (tok) queue.forEach(fn => { try { fn(tok); } catch (_e) {} });
+            };
+
             GM_xmlhttpRequest({
                 method: "POST",
                 url,
@@ -1177,17 +1236,35 @@
                         const rt = isRef ? (j.refresh_token || fbRefresh) : j.refreshToken;
                         const exp = parseInt((isRef ? j.expires_in : j.expiresIn) || "3600", 10);
                         if (res.status === 200 && tok) {
-                            fbToken = tok; fbRefresh = rt || ""; fbExp = Date.now() / 1000 + exp;
-                            cb(fbToken);
+                            fbCachedEmail = creds.email;
+                            fbToken = tok;
+                            fbRefresh = rt || "";
+                            fbExp = Date.now() / 1000 + exp;
+                            fbAuthBackoffUntil = 0;
+                            saveTokenCache(creds.email);
+                            flushWaiters(fbToken);
                         } else {
-                            fbRefresh = "";
-                            showAdminBadge("⚠️ Error login Cloud Hub (clic p/editar)", "#F87171", true);
+                            const errTxt = String(res.responseText || "");
+                            const isQuota = res.status === 429 || /QUOTA_EXCEEDED|TOO_MANY_ATTEMPTS/i.test(errTxt);
+                            if (isRef && res.status === 400 && !isQuota) {
+                                fbRefresh = "";
+                                saveTokenCache(creds.email);
+                            }
+                            fbAuthBackoffUntil = Date.now() + (isQuota ? 180000 : 60000);
+                            showAdminBadge(isQuota ? "⏳ Límite Auth Firebase (espera 3m)" : "⚠️ Error login Cloud Hub (clic p/editar)", "#F87171", true);
+                            flushWaiters("");
                         }
                     } catch (_e) {
+                        fbAuthBackoffUntil = Date.now() + 60000;
                         showAdminBadge("⚠️ Error auth Cloud Hub", "#F87171", true);
+                        flushWaiters("");
                     }
                 },
-                onerror: () => showAdminBadge("⚠️ Sin conexión Firebase", "#F87171", true),
+                onerror: () => {
+                    fbAuthBackoffUntil = Date.now() + 30000;
+                    showAdminBadge("⚠️ Sin conexión Firebase", "#F87171", true);
+                    flushWaiters("");
+                },
             });
         }
 
@@ -1450,7 +1527,7 @@
         showAdminBadge("🟡 Cloud Hub iniciando (clic p/config)", "#FFD54F", true);
         setTimeout(() => scrapeAndPush(true), 2000);
         setInterval(() => scrapeAndPush(false), 15000);
-        console.log("[Soni3Laws Live Bridge v5.12] Modo Admin Firebase activo ->", FB_PROJECT_ID);
+        console.log("[Soni3Laws Live Bridge v5.13] Modo Admin Firebase activo ->", FB_PROJECT_ID);
     }
 
     function isInterestingAdminUrl(u) {
@@ -1606,7 +1683,7 @@
             setInterval(pollBridgeCommands, 1500);
             startCommandLongPoll();
             setTimeout(() => sendSync(true), 800);
-            console.log("[Soni3Laws Live Bridge v5.12] Listo en inaribot.io/worker -> 127.0.0.1:8766 (long-poll instantáneo + FSR .fsr-row .fa)");
+            console.log("[Soni3Laws Live Bridge v5.13] Listo en inaribot.io/worker -> 127.0.0.1:8766 (long-poll instantáneo + FSR .fsr-row .fa)");
         });
     }
 })();
