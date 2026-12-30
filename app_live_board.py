@@ -205,7 +205,7 @@ LIVE_REFRESH_INTERVAL_SEC = 15.0
 BRIDGE_STALE_SEC = 120.0
 BRIDGE_CMD_TTL_SEC = 180.0
 APP_NAME = "Soni3Laws"
-APP_VERSION = "1.2.24"
+APP_VERSION = "1.2.25"
 REQUIRED_USERSCRIPT_MIN_VER = (5, 6)
 PRIORITY_WATCH_ROUNDS = 2
 MAX_CONSECUTIVE_ABORTED_ROUNDS = 3
@@ -9035,7 +9035,26 @@ class MapleCastLiveBoardApp:
             in_ok = (in_stats[0] >= 195.0 and in_stats[1] >= 0.45)
             hdr_ok = (hdr_stats[2] >= 0.30)
             bot_ok = (bot_stats[2] >= 0.60 and bot_stats[0] <= 95.0)
-            return bool(in_ok and hdr_ok and bot_ok)
+            if in_ok and hdr_ok and bot_ok:
+                return True
+            if in_ok and bot_ok and not hdr_ok and CV_VISION and vision_cv is not None:
+                # Respaldo compacto OpenCV (~3 ms) cuando la cabecera fina del panel SEARCH
+                # queda recortada por cielo brillante (ej. Hotel Arcus) o leve desfase DPI.
+                cl = max(0, int(sx - 140))
+                ct = max(0, int(sy - 70))
+                if img_override is not None:
+                    iw, ih = img_override.size
+                    cr = min(iw, int(sx + 140))
+                    cb = min(ih, int(sy + 150))
+                    roi = img_override.crop((cl, ct, cr, cb)).convert("RGB")
+                else:
+                    with mss.MSS() as sct:
+                        shot_cv = sct.grab({"left": cl, "top": ct, "width": 280, "height": 220})
+                        roi = Image.frombytes("RGB", shot_cv.size, shot_cv.bgra, "raw", "BGRX")
+                det_cv = vision_cv.detect_world_map_search_cv(roi)
+                if det_cv is not None and det_cv.get("search"):
+                    return True
+            return False
         except Exception:
             return False
 
@@ -10042,7 +10061,7 @@ class MapleCastLiveBoardApp:
         time.sleep(0.05)
 
     def _clear_and_paste_search(self, search_x, search_y, text_to_copy=None, thorough_clear=False):
-        if not self._is_world_map_search_open():
+        if not self._is_world_map_search_open(search_coords_override=(search_x, search_y)):
             self.log_event("🛡️ Candado SEARCH: World Map cerrado -> abortando pegado para no activar chat/hotkeys.")
             return
         self._clear_search_box(search_x, search_y, thorough=thorough_clear)
@@ -10059,7 +10078,7 @@ class MapleCastLiveBoardApp:
         time.sleep(0.55)
 
     def _type_search_directinput(self, search_x, search_y, search_term):
-        if not self._is_world_map_search_open():
+        if not self._is_world_map_search_open(search_coords_override=(search_x, search_y)):
             self.log_event("🛡️ Candado SEARCH: World Map cerrado -> abortando escritura directa para no pulsar hotkeys.")
             return
         safe_txt = build_layout_safe_search_text(search_term)
@@ -10580,7 +10599,7 @@ class MapleCastLiveBoardApp:
             self._prepare_clipboard_for_remote_paste(effective_term)
             self._click_game_focus_safe(relock=False)
             time.sleep(0.35)
-            if self._is_world_map_search_open():
+            if self._is_world_map_search_open(search_coords_override=(search_x, search_y)):
                 located2 = self.auto_locate_world_map_search(save_if_drifted=True)
                 if located2 is not None:
                     search_x, search_y = located2[0]
