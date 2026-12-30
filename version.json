@@ -1,7 +1,7 @@
 {
-  "version": "1.2.25",
+  "version": "1.2.26",
   "released_at": "2026-12-30",
-  "notes": "Soni3Laws v1.2.25: corrige fallo al salir de Train with No Destination 5 (Hotel Arcus) donde el cuadro SEARCH del World Map quedaba en blanco — agrega respaldo compacto OpenCV en _is_world_map_search_open() cuando el cielo brillante/escala recorta la cabecera superior y pasa search_coords_override en _clear_and_paste_search, _type_search_directinput y Etapa 2 de teleport_to_map.",
+  "notes": "Soni3Laws v1.2.26: corrige falso casteo silencioso en canal equivocado (retap inari_9227 Robot Depot 3 CH.30) — fuerza verificacion post-CC cuando saw_dark=False aunque CHANNEL CHANGE se cierre, con 0 ms extra en casteos normales (saw_dark=True).",
   "files": [
     "app_live_board.py",
     "support_tools.py",
@@ -28,6 +28,6 @@
     "assets/geardock_icon.png"
   ],
   "exe_file": "Soni3Laws.exe",
-  "exe_url": "https://github.com/Cares310/maplecast-updates/releases/download/v1.2.25/Soni3Laws.exe",
-  "exe_sha256": "caa07bc8c4410987a2dc311d4aa6d12f2b0d4a19b0ae3b9c52ac562fd8c95fcf"
+  "exe_url": "https://github.com/Cares310/maplecast-updates/releases/download/v1.2.26/Soni3Laws.exe",
+  "exe_sha256": "12b2fbccccafe2e9bf8da8b2cb24cdfa0ae7d7b3e1f98dcaa613be3408c2b923"
 }

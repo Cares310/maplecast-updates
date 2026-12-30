@@ -205,7 +205,7 @@ LIVE_REFRESH_INTERVAL_SEC = 15.0
 BRIDGE_STALE_SEC = 120.0
 BRIDGE_CMD_TTL_SEC = 180.0
 APP_NAME = "Soni3Laws"
-APP_VERSION = "1.2.25"
+APP_VERSION = "1.2.26"
 REQUIRED_USERSCRIPT_MIN_VER = (5, 6)
 PRIORITY_WATCH_ROUNDS = 2
 MAX_CONSECUTIVE_ABORTED_ROUNDS = 3
@@ -11995,9 +11995,10 @@ class MapleCastLiveBoardApp:
                     # Paso 5: verificación post-CC antes de castear
                     need_post_verify = bool(strict_verify)
                     if not need_post_verify and not saw_dark:
-                        # Si CRD se saltó el frame negro pero CHANNEL CHANGE cerró limpiamente y sigue cerrado,
-                        # no volver a abrir '|'; solo re-verificar si el panel quedó abierto.
-                        need_post_verify = (self.detect_active_channel_in_grid() is not None)
+                        # Si NO se vio transición oscura (fade negro), verificar SIEMPRE el canal real en pantalla:
+                        # en MapleStory un CC rechazado (combate/hit) cierra CHANNEL CHANGE sin cambiar de canal.
+                        # Costo en casteos normales (saw_dark=True): 0 ms.
+                        need_post_verify = True
                     if need_post_verify:
                         actual_ch, dlg_open = self.verify_current_channel_on_screen(t_ch, force_reopen=True)
                         if _revived_or_in_town() or self.revive_if_dead():
