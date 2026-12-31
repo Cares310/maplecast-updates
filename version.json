@@ -1,7 +1,7 @@
 {
-  "version": "1.2.27",
-  "released_at": "2026-12-30",
-  "notes": "Soni3Laws v1.2.27: agrega hasta 3 reintentos automaticos en return_to_town_key1() (limpiando chat/ESC/NPC y esperando 0.6s entre intentos) para que el personaje no quede atrapado en el ultimo mapa (ej. Captured Alley 1) cuando una animacion o golpe de mob se come la tecla 1. 0 ms extra cuando funciona al primer intento.",
+  "version": "1.2.28",
+  "released_at": "2026-12-31",
+  "notes": "Soni3Laws v1.2.28: endurece detect_escape_menu_cv y detect_channel_dialog_cv contra falsos positivos en mapas nevados/cian (Harsh Winter 4); re-castea el canal previo si muere inmediatamente (<12s) y aplica salto defensivo en combate al rechazarse CC sin fade negro; extiende espera en pantalla negra de cambio de canal hasta 5.5s (reduciendo sleep ciego inicial a 0.06s); soporta paneles SEARCH compactos (>=54px) en CRD; agrega compensacion anti-deriva SLA (<9 min) y deduplicacion thread-safe de lag_alert.",
   "files": [
     "app_live_board.py",
     "support_tools.py",
@@ -28,6 +28,6 @@
     "assets/geardock_icon.png"
   ],
   "exe_file": "Soni3Laws.exe",
-  "exe_url": "https://github.com/Cares310/maplecast-updates/releases/download/v1.2.27/Soni3Laws.exe",
-  "exe_sha256": "7d27b7b33603adb554e2283b8b6d0740e02a57542b2ef60086ddf2e2c4902ec9"
+  "exe_url": "https://github.com/Cares310/maplecast-updates/releases/download/v1.2.28/Soni3Laws.exe",
+  "exe_sha256": "0f3c1257ed211336a9093f6eb16c9545153d75ed139b3b2a0d177c021ac9e0e9"
 }

@@ -218,6 +218,7 @@ def detect_channel_dialog_cv(img, region=None):
 
         mn = np.minimum(np.minimum(r, g), b)
         mx = np.maximum(np.maximum(r, g), b)
+        dark_slate = (r < 110) & (g < 120) & (b < 130) & (np.abs(ri - bi) < 35)
         panel_mask = ((b > 145) & (g > 118) & (r < 118) & ((bi - ri) > 45)) | ((mn > 175) & ((mx - mn) < 35))
         btn_interior_mask = ((mn > 218) & ((mx - mn) < 28)) | (cyan > 0)
 
@@ -249,6 +250,13 @@ def detect_channel_dialog_cv(img, region=None):
             if ph < 85 or ph > 420:
                 continue
 
+            has_hdr_space = (pt >= 10)
+            hdr_ds = float(dark_slate[max(0, pt - 24):max(1, pt - 2), pl:pr + 1].mean()) if has_hdr_space else None
+            has_ftr_space = (pb + 10 <= rh)
+            ftr_ds = float(dark_slate[min(rh - 1, pb + 2):min(rh, pb + 26), pl:pr + 1].mean()) if has_ftr_space else None
+            hdr_ok = (hdr_ds is not None and hdr_ds >= 0.35)
+            ftr_ok = (ftr_ds is not None and ftr_ds >= 0.30)
+
             col_f = (cx - pl) / max(1.0, pw)
             col = max(0, min(4, int(col_f * 5)))
 
@@ -272,12 +280,22 @@ def detect_channel_dialog_cv(img, region=None):
                 raw_bands.append((b_start, pb))
 
             if len(raw_bands) >= 7:
+                if (has_hdr_space or has_ftr_space) and not (hdr_ok or ftr_ok):
+                    continue
                 btn_bands = raw_bands[-7:]
                 row_centers = [(b0 + b1) / 2.0 for b0, b1 in btn_bands]
                 row = min(range(7), key=lambda r_idx: abs(row_centers[r_idx] - cy))
                 ch1_y = int(round(ry0 + row_centers[0]))
                 ch30_y = int(round(ry0 + row_centers[5]))
             else:
+                if has_hdr_space and has_ftr_space and not (hdr_ok and ftr_ok):
+                    continue
+                if has_hdr_space and not has_ftr_space and not hdr_ok:
+                    continue
+                if has_ftr_space and not has_hdr_space and not ftr_ok:
+                    continue
+                if (has_hdr_space or has_ftr_space) and not (hdr_ok or ftr_ok):
+                    continue
                 # Guardia anti-falso-positivo (ej. páginas web claras detrás de MapleCast):
                 # exigir al menos 4 bandas de botones O divisores verticales oscuros reales en 5 columnas
                 ratio_wh = pw / max(1.0, ph)
@@ -786,9 +804,10 @@ def detect_world_map_search_cv(img, region=None):
             cr = cx_start
             while cr < rw - 1 and col_w[cr + 1] >= 0.35:
                 cr += 1
-            if not (68 <= (cr - cl + 1) <= 195):
+            if not (54 <= (cr - cl + 1) <= 195):
                 continue
 
+            box_w = cr - cl + 1
             card_top = cy_probe
             for yy in range(max(0, y0 + bh), cy_probe + 1):
                 if white[yy, cl + 6:max(cl + 7, cr - 6)].mean() >= 0.55:
@@ -799,7 +818,8 @@ def detect_world_map_search_cv(img, region=None):
             if dark_slate[hy0:hy1, cl + 2:max(cl + 3, cr - 2)].mean() < 0.45:
                 continue
 
-            by0, by1 = min(rh - 1, card_top + 96), min(rh, card_top + 132)
+            by0 = min(rh - 1, card_top + max(56, int(round(box_w * 0.82))))
+            by1 = min(rh, card_top + max(86, int(round(box_w * 1.15))))
             if (by1 - by0) < 20 or dark_slate[by0:by1, cl + 8:max(cl + 9, cr - 8)].mean() < 0.60:
                 continue
 
@@ -827,7 +847,7 @@ def detect_world_map_search_cv(img, region=None):
         num_w, _lw, stats_w, _cw = cv2.connectedComponentsWithStats(w_closed, connectivity=8)
         for i in range(1, num_w):
             x0, y0, bw, bh, area = stats_w[i]
-            if not (68 <= bw <= 195 and 12 <= bh <= 95):
+            if not (54 <= bw <= 195 and 12 <= bh <= 95):
                 continue
             if area < bw * bh * 0.48:
                 continue
@@ -1088,6 +1108,8 @@ def detect_escape_menu_cv(img):
             return None
         b, g, r = cv2.split(bgr)
         bi, ri = b.astype(np.int16), r.astype(np.int16)
+        dark_slate = (r < 110) & (g < 120) & (b < 130) & (np.abs(ri - bi) < 35)
+        white_bg = (r > 210) & (g > 210) & (b > 210)
         cyan = ((b > 145) & (g > 130) & (r < 135) & ((bi - ri) > 50)).astype(np.uint8) * 255
         h_closed = cv2.morphologyEx(cyan, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_RECT, (25, 1)))
 
@@ -1136,6 +1158,15 @@ def detect_escape_menu_cv(img):
             x1 = int(round(float(np.median([t[2] for t in band]))))
             if (x1 - x0 + 1) < 380:
                 continue
+            if float((cyan[y0:y1 + 1, x0:min(w, x1 + 1)] > 0).mean()) < 0.35:
+                continue
+            if y0 >= 10:
+                hy0, hy1 = max(0, y0 - 24), max(1, y0 - 3)
+                if (hy1 - hy0) >= 6:
+                    if float(dark_slate[hy0:hy1, x0:min(w, x1 + 1)].mean()) < 0.35:
+                        continue
+                    if float(white_bg[hy0:hy1, x0:min(w, x1 + 1)].mean()) >= 0.40:
+                        continue
             py0, py1 = min(h - 1, y1 + 4), min(h, y1 + 120)
             if (py1 - py0) < 40:
                 continue

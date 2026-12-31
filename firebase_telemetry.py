@@ -525,9 +525,14 @@ class FirebaseTelemetryClient:
                 self._last_health["_frozen_seen"] = frozen_cnt
             pc_info.update(health)
 
-            now = time.time()
-            if (net_status == "lag" or remote_status == "lag" or game_status == "lag") and (now - self._last_lag_alert_ts) >= 180.0:
-                self._last_lag_alert_ts = now
+            should_alert = False
+            if net_status == "lag" or remote_status == "lag" or game_status == "lag":
+                with self._lock:
+                    now = time.time()
+                    if (now - self._last_lag_alert_ts) >= 180.0:
+                        self._last_lag_alert_ts = now
+                        should_alert = True
+            if should_alert:
                 parts = []
                 parts.append("Ping timeout" if ping_ms < 0 else f"Ping {ping_ms}ms")
                 if avg_cc_open_ms > 0:

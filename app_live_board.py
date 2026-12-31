@@ -205,7 +205,7 @@ LIVE_REFRESH_INTERVAL_SEC = 15.0
 BRIDGE_STALE_SEC = 120.0
 BRIDGE_CMD_TTL_SEC = 180.0
 APP_NAME = "Soni3Laws"
-APP_VERSION = "1.2.27"
+APP_VERSION = "1.2.28"
 REQUIRED_USERSCRIPT_MIN_VER = (5, 6)
 PRIORITY_WATCH_ROUNDS = 2
 MAX_CONSECUTIVE_ABORTED_ROUNDS = 3
@@ -1123,6 +1123,17 @@ def _is_game_focus_too_close(focus, search):
         return (abs(int(focus[0]) - int(search[0])) < 60) and (abs(int(focus[1]) - int(search[1])) < 60)
     except (TypeError, ValueError):
         return False
+
+
+def compute_effective_cycle_interval(interval_sec, round_duration_sec, target_floor_sec=465.0, long_round_threshold_sec=270.0):
+    """Ajusta levemente el intervalo cuando una ronda se alarga para evitar deriva > 9 min (SLA Frenzy)."""
+    base = float(interval_sec or 0.0)
+    dur = float(round_duration_sec or 0.0)
+    if base <= 480.0 or dur <= float(long_round_threshold_sec):
+        return base
+    floor_v = float(target_floor_sec)
+    trim = min(base - floor_v, (dur - float(long_round_threshold_sec)) * 0.35)
+    return max(floor_v, base - max(0.0, trim))
 
 
 def build_layout_safe_search_text(search_term):
@@ -9029,12 +9040,16 @@ class MapleCastLiveBoardApp:
             in_stats = _band_stats(sy - 4, sy + 5)
             hdr_stats = _band_stats(sy - 28, sy - 16)
             bot_stats = _band_stats(sy + 90, sy + 104)
-            if not in_stats or not hdr_stats or not bot_stats:
+            bot_stats_compact = _band_stats(sy + 68, sy + 86)
+            if not in_stats or not hdr_stats or (not bot_stats and not bot_stats_compact):
                 return False
 
             in_ok = (in_stats[0] >= 195.0 and in_stats[1] >= 0.45)
             hdr_ok = (hdr_stats[2] >= 0.30)
-            bot_ok = (bot_stats[2] >= 0.60 and bot_stats[0] <= 95.0)
+            bot_ok = bool(
+                (bot_stats and bot_stats[2] >= 0.60 and bot_stats[0] <= 95.0)
+                or (bot_stats_compact and bot_stats_compact[2] >= 0.60 and bot_stats_compact[0] <= 95.0)
+            )
             if in_ok and hdr_ok and bot_ok:
                 return True
             if in_ok and bot_ok and not hdr_ok and CV_VISION and vision_cv is not None:
@@ -9443,7 +9458,7 @@ class MapleCastLiveBoardApp:
         last_black_fade = False
         try:
             with mss.MSS() as sct:
-                time.sleep(0.22)
+                time.sleep(0.06)
                 while (time.time() - start_t) < max_wait and not self.stop_requested:
                     shot = sct.grab({"left": left, "top": top, "width": grab_w, "height": grab_h})
                     patch = Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX").resize((24, 16))
@@ -9462,6 +9477,22 @@ class MapleCastLiveBoardApp:
                     elif (time.time() - start_t) >= 0.85 and not saw_dark and not is_black_fade:
                         return (True, False)
                     time.sleep(0.045)
+                if last_black_fade and not self.stop_requested and float(max_wait) >= 2.0:
+                    grace_max = max(float(max_wait), 5.5)
+                    while (time.time() - start_t) < grace_max and not self.stop_requested:
+                        shot = sct.grab({"left": left, "top": top, "width": grab_w, "height": grab_h})
+                        patch = Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX").resize((24, 16))
+                        pxs = list(patch.getdata())
+                        lums = [0.299 * r + 0.587 * g + 0.114 * b for r, g, b in pxs]
+                        avg_lum = sum(lums) / len(lums)
+                        var_lum = sum((lv - avg_lum) ** 2 for lv in lums) / len(lums)
+                        std_lum = var_lum ** 0.5
+                        is_black_fade = (avg_lum < 14.0 and std_lum < 10.0)
+                        last_black_fade = is_black_fade
+                        if not is_black_fade:
+                            time.sleep(post_bright_wait)
+                            return (True, True)
+                        time.sleep(0.045)
         except Exception:
             time.sleep(0.25)
             return (not self.stop_requested, False)
@@ -12020,7 +12051,16 @@ class MapleCastLiveBoardApp:
                             f"🛡️ Aún en Ch {actual_ch or '?'} (esperaba Ch {t_ch:02d}) -> reintentando ({cc_attempt}/3)...",
                             "#FFB74D",
                         )
-                        pre_opened_ch = actual_ch if (dlg_open and diag_r not in ("RECOVERED_MAP", "CLEARED_POPUP")) else None
+                        if actual_ch is not None and getattr(self, "_combat_jump_cc_cache", False) and cc_attempt < 3 and not self.stop_requested:
+                            if dlg_open or self.detect_active_channel_in_grid() is not None:
+                                self._close_channel_dialog_clean()
+                            pre_opened_ch = None
+                            pydirectinput.press("alt")
+                            time.sleep(0.26)
+                            if getattr(self, "_metrics", None) is not None:
+                                self._metrics.record_incident("combat_jump")
+                        else:
+                            pre_opened_ch = actual_ch if (dlg_open and diag_r not in ("RECOVERED_MAP", "CLEARED_POPUP")) else None
                         time.sleep(0.35)
                         continue
                     else:
@@ -13791,6 +13831,9 @@ class MapleCastLiveBoardApp:
             )
         failed_chs = []
         cast_ok_chs = set()
+        last_cast_ok_ch = None
+        last_cast_ok_ts = 0.0
+        death_rewound_chs = set()
         map_ch_consec_fail = 0
         ch_alarm_played = False
         death_retries = 0
@@ -13863,6 +13906,23 @@ class MapleCastLiveBoardApp:
             if res_ch == "DEAD":
                 if ent.status == "Delegado (DC)" and ent.key in self._active_visited_keys:
                     return "RELOGGED"
+                if (
+                    last_cast_ok_ch is not None
+                    and ch_idx > 0
+                    and last_cast_ok_ch not in death_rewound_chs
+                    and (time.time() - last_cast_ok_ts) <= 12.0
+                ):
+                    rewind_ch = last_cast_ok_ch
+                    ch_idx -= 1
+                    ent.cast_channels.discard(rewind_ch)
+                    cast_ok_chs.discard(int(rewind_ch))
+                    death_rewound_chs.add(rewind_ch)
+                    self.log_event(
+                        f"💀 Muerte inmediata tras Ch {rewind_ch:02d} en {ent.label} -> se re-casteará Ch {rewind_ch:02d} al volver."
+                    )
+                    last_cast_ok_ch = None
+                    last_cast_ok_ts = 0.0
+                    ch = ordered_channels[ch_idx]
                 death_retries += 1
                 if death_retries <= 2 and not self.stop_requested:
                     self.log_event(f"💀 Muerte en {ent.label} (Ch {ch}) -> volviendo al mismo mapa para recastear (intento {death_retries}/2)...")
@@ -13880,6 +13940,8 @@ class MapleCastLiveBoardApp:
             elif res_ch is True:
                 ent.cast_channels.add(ch)
                 cast_ok_chs.add(int(ch))
+                last_cast_ok_ch = int(ch)
+                last_cast_ok_ts = time.time()
                 if hasattr(ent, "failed_channels"):
                     ent.failed_channels.discard(int(ch))
                 self._consume_channel_watch_round(ent.key, ch, map_label=ent.label, is_retry=is_retry)
@@ -14453,7 +14515,12 @@ class MapleCastLiveBoardApp:
                     continue
 
                 interval_sec = parse_interval_seconds(self._interval_text_cache, default_sec=510.0)
-                self.next_cycle_timestamp = max(self.round_start_time + interval_sec, time.time() + 5.0)
+                effective_interval = compute_effective_cycle_interval(interval_sec, dur)
+                if effective_interval < interval_sec - 1.0:
+                    self.log_event(
+                        f"⏱️ Ajuste anti-SLA: ronda duró {dur}s -> próximo ciclo en {int(round(effective_interval))}s (base {int(round(interval_sec))}s)."
+                    )
+                self.next_cycle_timestamp = max(self.round_start_time + effective_interval, time.time() + 5.0)
                 town_wait_start = time.time()
                 alarm_30s_fired = False
                 while self.is_running and not self.stop_requested:
