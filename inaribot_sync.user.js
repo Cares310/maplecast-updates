@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         InariBot to Soni3Laws Live Bridge
 // @namespace    http://tampermonkey.net/
-// @version      5.13
+// @version      5.14
 // @description  Extrae en tiempo real regiones, mapas (incl. Burning y etiquetas <Main Process 1> sin escapar), canales (CH.1-31), solicitudes FSR (priorizando ChXX explícito), alertas rojas/quejas, SOS y separación estricta por cuenta/worker (incl. workers vacíos/PAUSED como SALUS 0 maps · 0 ch) desde inaribot.io/worker y pulsa automáticamente ✓ +FSR (.fsr-row .fa) de forma instantánea (long-poll) SOLO dentro de la sección del worker correspondiente.
 // @author       MaxiV Studio
 // @updateURL    https://raw.githubusercontent.com/Cares310/maplecast-updates/main/inaribot_sync.user.js
@@ -627,7 +627,7 @@
         const primary = workers.find(w => w.maps.length > 0) || workers[0];
 
         return {
-            source: "inaribot_dom_v5.13",
+            source: "inaribot_dom_v5.14",
             timestamp: Date.now(),
             worker: primary.name,
             maps: primary.maps,
@@ -1348,28 +1348,30 @@
         let lastDetailedMistakePushAt = 0;
 
         function pushMistakesFromRecords(list, workerFallback, pageLabel) {
-            const nowSec = Date.now() / 1000;
-            const pgKey = String(pageLabel || "admin").toLowerCase().replace(/[^a-z0-9]/g, "").slice(0, 24) || "admin";
             list.slice(0, 60).forEach(rec => {
                 const detail = String(rec.detail || "").slice(0, 280);
                 if (isAggregateShiftSummaryRow(detail)) return;
-                const hasRealTs = Boolean(rec.hasRealTs && rec.ts);
-                const ts = Number(hasRealTs ? rec.ts : nowSec);
+                const hasRealTs = Boolean(rec.hasRealTs && Number(rec.ts) > 0);
+                if (!hasRealTs) return; // Nunca estampar "ahora" en filas/eventos sin hora real
+                const ts = Number(rec.ts);
+                const kind = String(rec.kind || "").slice(0, 32);
+                if (kind !== "retap" || isNonRetapText(detail)) return;
                 const w = String(rec.worker || workerFallback || "").slice(0, 48);
                 const ml = String(rec.map_label || "").slice(0, 80);
                 const mk = ml.toLowerCase().replace(/[^a-z0-9]/g, "");
                 const ch = String(rec.channel || "").slice(0, 16);
                 if (isWorkerRosterRow(ml, detail, ch)) return;
-                if (ml || ch) lastDetailedMistakePushAt = Date.now();
+                const hasNumericApiId = Boolean(rec.id && /^\d+$/.test(String(rec.id)));
+                if (!/(retap|recast)/i.test(detail) && !hasNumericApiId && !(ch || ml)) return;
+                const embTs = parseInariDateTs(detail);
+                if (embTs !== null && Math.abs(ts - embTs) > 3600) return;
+                if (ch || ml || detail) lastDetailedMistakePushAt = Date.now();
                 const customer = String(rec.customer || "").slice(0, 64);
-                const kind = String(rec.kind || "retap").slice(0, 32);
                 const docId = rec.id
                     ? `inari_${String(rec.id).replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 90)}`
-                    : (hasRealTs
-                        ? makeId(kind, `${w}|${Math.floor(ts / 60)}|${mk}|${ch}|${detail.slice(0, 60)}`)
-                        : makeId(kind, `${w}|${pgKey}|${mk}|${ch}|${customer}|${detail.slice(0, 80)}`));
+                    : makeId("retap", `${w}|${Math.floor(ts / 60)}|${mk}|${ch}|${detail.slice(0, 60)}`);
                 fsPatch("s3l_inari_mistakes", docId, {
-                    ts, worker: w, kind, shift: classifyShiftLocal(ts),
+                    ts, worker: w, kind: "retap", shift: classifyShiftLocal(ts),
                     map_key: mk, map_label: ml, channel: ch,
                     customer,
                     detail,
@@ -1393,7 +1395,7 @@
                 const sameDay = Boolean(prev && prev.date === today && typeof prev.count === "number");
                 if (sameDay && count > prev.count && (Date.now() - lastDetailedMistakePushAt) > 45000) {
                     const ts = Date.now() / 1000;
-                    const w = String(worker || "Inti").slice(0, 48);
+                    const w = String(worker || "").slice(0, 48);
                     const detail = `Retap detectado en Inari Admin (Retaps today: ${prev.count} → ${count}). Abre Audit/Session Log o pulsa Refresh para mapa y canal.`;
                     const docId = makeId("retap_cnt", `${today}|${w}|${count}`);
                     fsPatch("s3l_inari_mistakes", docId, {
@@ -1437,7 +1439,11 @@
                         }
                         return;
                     }
-                    if (!/(retap|recast|mistake|cashier|missed|error|fail|report|\bch\.?\s*\d)/i.test(joined)) return;
+                    const jl = joined.toLowerCase();
+                    if (!/(retap|recast)/i.test(joined)) return; // Nunca asumir retap por defecto en Deposits/Badges/Logins/Maps
+                    if (isNonRetapText(joined) || /cashier|missed|checked out/.test(jl)) return;
+                    const tsRow = parseRowTs(cells, joined);
+                    if (tsRow === null) return; // Sin fecha/hora real en la fila, no publicar
                     const mapIdx = headers.findIndex(h => /(map|area|location)/.test(h));
                     const chIdx = headers.findIndex(h => /\b(ch|channel)\b/.test(h));
                     const wIdx = headers.findIndex(h => /(worker|caster)/.test(h));
@@ -1445,15 +1451,14 @@
                     const mapVal = mapIdx >= 0 ? cells[mapIdx] : "";
                     const chVal = extractExplicitChannel(chIdx >= 0 ? cells[chIdx] : "", joined);
                     if (isWorkerRosterRow(mapVal, joined, chVal)) return;
-                    const jl = joined.toLowerCase();
                     parsedRows.push({
-                        ts: Date.now() / 1000,
-                        hasRealTs: false,
+                        ts: tsRow,
+                        hasRealTs: true,
                         worker: (wIdx >= 0 ? cells[wIdx] : "") || worker,
                         map_label: mapVal,
                         channel: chVal,
                         customer: cIdx >= 0 ? cells[cIdx] : "",
-                        kind: /cashier|missed/.test(jl) ? "cashier_mark" : (/report/.test(page.toLowerCase()) ? "report" : (/audit/.test(page.toLowerCase()) ? "audit" : "retap")),
+                        kind: "retap",
                         detail: joined,
                     });
                 });
@@ -1527,7 +1532,108 @@
         showAdminBadge("🟡 Cloud Hub iniciando (clic p/config)", "#FFD54F", true);
         setTimeout(() => scrapeAndPush(true), 2000);
         setInterval(() => scrapeAndPush(false), 15000);
-        console.log("[Soni3Laws Live Bridge v5.13] Modo Admin Firebase activo ->", FB_PROJECT_ID);
+        console.log("[Soni3Laws Live Bridge v5.14] Modo Admin Firebase activo ->", FB_PROJECT_ID);
+    }
+
+    const INARI_MONTHS = {
+        ene: 0, enero: 0, jan: 0, january: 0,
+        feb: 1, febrero: 1, february: 1,
+        mar: 2, marzo: 2, march: 2,
+        abr: 3, abril: 3, apr: 3, april: 3,
+        may: 4, mayo: 4,
+        jun: 5, junio: 5, june: 5,
+        jul: 6, julio: 6, july: 6,
+        ago: 7, agosto: 7, aug: 7, august: 7,
+        sep: 8, sept: 8, septiembre: 8, september: 8,
+        oct: 9, octubre: 9, october: 9,
+        nov: 10, noviembre: 10, november: 10,
+        dic: 11, diciembre: 11, dec: 11, december: 11,
+    };
+    const NON_RETAP_RX = /deposits on record|\badmin-adj\b|\bdeduction\b|\bmove_requested\b|\bmove requested\b|\bsession_checked_out\b|\bsession_force_deleted\b|✨\s*feature\b|\bbounty awarded\b/i;
+
+    function isNonRetapText(text) {
+        return NON_RETAP_RX.test(String(text || ""));
+    }
+
+    function parseInariDateTs(text) {
+        const s = String(text || "").trim();
+        if (!s) return null;
+        let m = s.match(/(\d{1,2})\s+([a-záéíóú]{3,12})\.?\s+(\d{4})\s+(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\s*([ap])\.?\s*m\.?)?/i);
+        if (m) {
+            const key = String(m[2]).toLowerCase();
+            const mon = INARI_MONTHS[key] !== undefined ? INARI_MONTHS[key] : INARI_MONTHS[key.slice(0, 3)];
+            if (mon !== undefined) {
+                let h = Number(m[4]);
+                const min = Number(m[5]), sec = Number(m[6] || 0), d = Number(m[1]), y = Number(m[3]);
+                if (m[7]) { if (h < 1 || h > 12) return null; h = (h % 12) + (m[7].toLowerCase() === "p" ? 12 : 0); }
+                if (d >= 1 && d <= 31 && h >= 0 && h <= 23 && min >= 0 && min <= 59) {
+                    const dt = new Date(y, mon, d, h, min, sec, 0);
+                    return isNaN(dt.getTime()) ? null : dt.getTime() / 1000;
+                }
+                return null;
+            }
+        }
+        m = s.match(/\b(20\d{2})-(\d{2})-(\d{2})[T\s]+(\d{1,2}):(\d{2})(?::(\d{2}))?/);
+        if (m) {
+            const isoLike = `${m[1]}-${m[2]}-${m[3]}T${String(m[4]).padStart(2, "0")}:${m[5]}:${m[6] || "00"}`;
+            const tz = s.match(/(Z|[+-]\d{2}:?\d{2})\s*$/);
+            if (tz) { const p = Date.parse(isoLike + (tz[1] === "Z" ? "Z" : tz[1])); if (!isNaN(p)) return p / 1000; }
+            const dt = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5]), Number(m[6] || 0), 0);
+            return isNaN(dt.getTime()) ? null : dt.getTime() / 1000;
+        }
+        m = s.match(/\b(\d{1,2})[\/-](\d{1,2})[\/-](20\d{2})\s+(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\s*([ap])\.?\s*m\.?)?/i);
+        if (m) {
+            let h = Number(m[4]);
+            const min = Number(m[5]), sec = Number(m[6] || 0), d = Number(m[1]), mon = Number(m[2]) - 1, y = Number(m[3]);
+            if (m[7]) { if (h < 1 || h > 12) return null; h = (h % 12) + (m[7].toLowerCase() === "p" ? 12 : 0); }
+            if (d >= 1 && d <= 31 && mon >= 0 && mon <= 11 && h >= 0 && h <= 23 && min >= 0 && min <= 59) {
+                const dt = new Date(y, mon, d, h, min, sec, 0);
+                return isNaN(dt.getTime()) ? null : dt.getTime() / 1000;
+            }
+        }
+        return null;
+    }
+
+    function parseRowTs(cells, joined) {
+        const cs = Array.isArray(cells) ? cells : [];
+        for (const c of cs) {
+            const t = parseInariDateTs(c);
+            if (t !== null) return t;
+        }
+        const dateCell = cs.find(c => /^\s*(\d{1,2}\s+[a-záéíóú]{3,12}\.?\s+\d{4}|20\d{2}-\d{2}-\d{2}|\d{1,2}[\/-]\d{1,2}[\/-]\d{4})\s*$/i.test(c));
+        const timeCell = cs.find(c => /^\s*\d{1,2}:\d{2}(?::\d{2})?\s*(?:[ap]\.?\s*m\.?)?\s*$/i.test(c));
+        if (dateCell && timeCell) {
+            const t = parseInariDateTs(`${dateCell} ${timeCell}`);
+            if (t !== null) return t;
+        }
+        if (/(retap|recast)/i.test(String(joined || ""))) {
+            const m = String(joined || "").match(/\b(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(?:([ap])\.?\s*m\.?)?/i);
+            if (m) {
+                let h = Number(m[1]);
+                const min = Number(m[2]), sec = Number(m[3] || 0);
+                if (m[4]) { if (h < 1 || h > 12) return null; h = (h % 12) + (m[4].toLowerCase() === "p" ? 12 : 0); }
+                if (h >= 0 && h <= 23 && min >= 0 && min <= 59) {
+                    const now = new Date();
+                    const dt = new Date(now.getFullYear(), now.getMonth(), now.getDate(), h, min, sec, 0);
+                    if (dt.getTime() > Date.now() + 300000) dt.setDate(dt.getDate() - 1);
+                    return dt.getTime() / 1000;
+                }
+            }
+        }
+        return null;
+    }
+
+    function classifyApiRetapKind(obj, detail, pKey) {
+        const ownType = [obj && obj.kind, obj && obj.type, obj && obj.action, obj && obj.event, obj && obj.event_type, obj && obj.category]
+            .filter(v => typeof v === "string" && v).join(" ");
+        const s = `${String(detail || "")} ${ownType}`.toLowerCase();
+        if (isNonRetapText(s)) return "";
+        const pk = String(pKey || "").toLowerCase();
+        if (isNonRetapText(pk)) return "";
+        if (/(cashier|checked out|deposit|bounty|move_requested|feature)/.test(s) && !/(retap|recast)/.test(s)) return "";
+        if (/(retap|recast)/.test(s)) return "retap";
+        if (/(retap|recast)/.test(pk) && !/(setting|config)/.test(pk)) return "retap";
+        return "";
     }
 
     function isInterestingAdminUrl(u) {
@@ -1554,25 +1660,33 @@
             const cm = chRaw.match(/(\d{1,2})/);
             const chVal = cm && Number(cm[1]) >= 1 && Number(cm[1]) <= 31 ? cm[1] : "";
             const tsRaw = data.at || data.ts || data.timestamp || data.created_at || data.createdAt || data.time || data.date;
-            let ts = Date.now() / 1000;
+            let ts = 0;
             let hasRealTs = false;
-            if (typeof tsRaw === "number" && tsRaw > 1e9) { ts = tsRaw > 1e12 ? tsRaw / 1000 : tsRaw; hasRealTs = true; }
-            else if (typeof tsRaw === "string" && !isNaN(Date.parse(tsRaw))) { ts = Date.parse(tsRaw) / 1000; hasRealTs = true; }
+            if (typeof tsRaw === "number" && isFinite(tsRaw) && tsRaw > 1e9) { ts = tsRaw > 1e12 ? tsRaw / 1000 : tsRaw; hasRealTs = true; }
+            else if (typeof tsRaw === "string" && tsRaw.trim()) {
+                const sTs = tsRaw.trim();
+                if (/^\d{10}(\.\d+)?$/.test(sTs) || /^\d{13}$/.test(sTs)) {
+                    const n = Number(sTs); ts = n > 1e12 ? n / 1000 : n; hasRealTs = true;
+                } else {
+                    const p = parseInariDateTs(sTs) || (isNaN(Date.parse(sTs)) ? null : Date.parse(sTs) / 1000);
+                    if (p !== null && isFinite(p)) { ts = p; hasRealTs = true; }
+                }
+            }
             const detail = String(data.detail || data.reason || data.message || data.note || data.action || "").trim();
+            const kind = classifyApiRetapKind(data, detail, pKey);
             const isAgg = typeof window.__s3lAdminIsAggregateShiftSummaryRow === "function"
                 ? window.__s3lAdminIsAggregateShiftSummaryRow(detail)
                 : /\/day\b|cashier marks|\bbefore\)|%\s*\(was\b|\bworst day\b|\bbest day\b/i.test(detail);
             const isRoster = typeof window.__s3lAdminIsWorkerRosterRow === "function"
                 ? window.__s3lAdminIsWorkerRosterRow(ml, detail, chVal)
                 : (ml.split(",").length >= 3);
-            if (!isAgg && !isRoster && (hasRealTs || data.id) && (ml || chVal || detail)) {
-                const kindBlob = `${pKey} ${blob}`;
+            if (!isAgg && !isRoster && hasRealTs && kind === "retap" && (ml || chVal || detail || data.id)) {
                 out.push({
                     id: data.id, ts, hasRealTs,
                     worker: data.worker || data.worker_name || data.workerName || data.caster || workerFb,
                     map_label: ml, channel: chVal,
                     customer: data.customer || data.client || data.user || data.username || data.ign || "",
-                    kind: /cashier|missed/.test(kindBlob) ? "cashier_mark" : (/report/.test(kindBlob) ? "report" : (/audit/.test(kindBlob) ? "audit" : "retap")),
+                    kind: "retap",
                     detail: detail || (ml ? `${ml}${chVal ? ` CH.${chVal}` : ""}` : ""),
                 });
                 return;
@@ -1683,7 +1797,7 @@
             setInterval(pollBridgeCommands, 1500);
             startCommandLongPoll();
             setTimeout(() => sendSync(true), 800);
-            console.log("[Soni3Laws Live Bridge v5.13] Listo en inaribot.io/worker -> 127.0.0.1:8766 (long-poll instantáneo + FSR .fsr-row .fa)");
+            console.log("[Soni3Laws Live Bridge v5.14] Listo en inaribot.io/worker -> 127.0.0.1:8766 (long-poll instantáneo + FSR .fsr-row .fa)");
         });
     }
 })();
