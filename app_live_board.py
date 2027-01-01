@@ -205,7 +205,7 @@ LIVE_REFRESH_INTERVAL_SEC = 15.0
 BRIDGE_STALE_SEC = 120.0
 BRIDGE_CMD_TTL_SEC = 180.0
 APP_NAME = "Soni3Laws"
-APP_VERSION = "1.2.28"
+APP_VERSION = "1.2.29"
 REQUIRED_USERSCRIPT_MIN_VER = (5, 6)
 PRIORITY_WATCH_ROUNDS = 2
 MAX_CONSECUTIVE_ABORTED_ROUNDS = 3
@@ -1125,14 +1125,18 @@ def _is_game_focus_too_close(focus, search):
         return False
 
 
-def compute_effective_cycle_interval(interval_sec, round_duration_sec, target_floor_sec=465.0, long_round_threshold_sec=270.0):
+def compute_effective_cycle_interval(interval_sec, round_duration_sec, target_floor_sec=465.0, long_round_threshold_sec=270.0, had_retry_pass=False):
     """Ajusta levemente el intervalo cuando una ronda se alarga para evitar deriva > 9 min (SLA Frenzy)."""
     base = float(interval_sec or 0.0)
     dur = float(round_duration_sec or 0.0)
-    if base <= 480.0 or dur <= float(long_round_threshold_sec):
+    if base <= 480.0:
+        return base
+    if dur <= float(long_round_threshold_sec) and not had_retry_pass:
         return base
     floor_v = float(target_floor_sec)
-    trim = min(base - floor_v, (dur - float(long_round_threshold_sec)) * 0.35)
+    extra_dur = max(0.0, dur - float(long_round_threshold_sec))
+    retry_trim = 15.0 if had_retry_pass else 0.0
+    trim = min(base - floor_v, extra_dur * 0.45 + retry_trim)
     return max(floor_v, base - max(0.0, trim))
 
 
@@ -9579,6 +9583,7 @@ class MapleCastLiveBoardApp:
         if go_pos is None and pre_conf is None:
             return False
 
+        confirmed_transition = False
         for _attempt in range(2):
             if self.stop_requested:
                 break
@@ -9586,8 +9591,9 @@ class MapleCastLiveBoardApp:
             cur_conf = self.check_teleport_confirm_on_screen()
             if cur_conf is not None:
                 self._confirm_teleport_dialog_fast(cur_conf)
-                self.wait_for_screen_load(min_wait=0.9, max_wait=4.0, post_bright_wait=0.18)
-                if self.check_go_now_button_on_screen() is None and self.check_teleport_confirm_on_screen() is None:
+                loaded, saw_dark = self.wait_for_screen_load(min_wait=0.9, max_wait=4.0, post_bright_wait=0.18, return_saw_dark=True)
+                if self.check_go_now_button_on_screen() is None and self.check_teleport_confirm_on_screen() is None and (loaded or saw_dark):
+                    confirmed_transition = True
                     break
                 go_pos = self.check_go_now_button_on_screen()
                 continue
@@ -9610,20 +9616,23 @@ class MapleCastLiveBoardApp:
             pyautogui.click(go_pos[0], go_pos[1])
             self._park_mouse_away_from_channels()
 
+            did_confirm = False
             poll_end = time.time() + 1.50
             while time.time() < poll_end and not self.stop_requested:
                 confirm_pos = self.check_teleport_confirm_on_screen()
                 if confirm_pos is not None:
                     self._confirm_teleport_dialog_fast(confirm_pos)
+                    did_confirm = True
                     break
                 time.sleep(0.05)
 
-            self.wait_for_screen_load(min_wait=0.9, max_wait=4.0, post_bright_wait=0.18)
+            _loaded, saw_dark = self.wait_for_screen_load(min_wait=0.9, max_wait=4.0, post_bright_wait=0.18, return_saw_dark=True)
             go_pos = self.check_go_now_button_on_screen()
-            if go_pos is None and self.check_teleport_confirm_on_screen() is None:
+            if go_pos is None and self.check_teleport_confirm_on_screen() is None and (did_confirm or saw_dark):
+                confirmed_transition = True
                 break
 
-        return True
+        return confirmed_transition
 
     def dismiss_stale_go_now_if_present(self):
         """Cierra un panel [Go Now] residual de un mapa previo pulsando [Stop Route]."""
@@ -10791,6 +10800,10 @@ class MapleCastLiveBoardApp:
                 pyautogui.click(res_x, res_y)
                 time.sleep(0.20)
                 pyautogui.doubleClick(res_x, res_y, interval=0.10)
+                if attempt == max_attempts and not self.stop_requested:
+                    time.sleep(0.15)
+                    if self.check_teleport_confirm_on_screen() is None and self._is_world_map_search_open():
+                        pydirectinput.press("enter")
 
             retrying_after_false_already = False
             poll_end = time.time() + 0.95
@@ -10912,10 +10925,10 @@ class MapleCastLiveBoardApp:
                     if self._is_world_map_search_open():
                         pydirectinput.press("esc")
                         time.sleep(0.20)
-                    self.click_go_now_if_present(display_name)
-                    teleport_confirmed = True
-                    used_go_now = True
-                    break
+                    if self.click_go_now_if_present(display_name):
+                        teleport_confirmed = True
+                        used_go_now = True
+                        break
                 time.sleep(0.05)
 
             if teleport_confirmed:
@@ -11905,6 +11918,7 @@ class MapleCastLiveBoardApp:
                         return "DEAD"
                     if actual_ch == t_ch:
                         verified_ok = True
+                        skipped_cc = True
                     elif actual_ch is not None:
                         self.log_event(f"⚠️ Memoria decía Ch {t_ch:02d} pero en pantalla estás en Ch {actual_ch:02d} -> corrigiendo...")
                         pre_opened_ch = actual_ch if dlg_open else None
@@ -11958,7 +11972,12 @@ class MapleCastLiveBoardApp:
                             self.log_event(
                                 f"⏳ Panel CHANNEL CHANGE no abrió aún (posible chat activo o animación de skill/combate, intento {cc_attempt}/3) -> clic seguro en juego y reintentando..."
                             )
-                            time.sleep(0.45)
+                            if getattr(self, "_combat_jump_cc_cache", False) and not self.stop_requested:
+                                pydirectinput.press("alt")
+                                time.sleep(0.30)
+                                if getattr(self, "_metrics", None) is not None:
+                                    self._metrics.record_incident("combat_jump")
+                            time.sleep(0.65 if cc_attempt == 1 else 0.90)
                             self._dismiss_chat_input_if_stuck(context="channel_open", relock=True)
                             continue
                         if not self._is_any_game_surface_visible():
@@ -11994,6 +12013,7 @@ class MapleCastLiveBoardApp:
                     if cur_ch == t_ch:
                         self._close_channel_dialog_clean()
                         verified_ok = True
+                        skipped_cc = True
                         break
 
                     # Paso 3: entrada rápida por doble clic directo sobre la celda del canal (OpenCV + respaldo seguro)
@@ -12077,7 +12097,7 @@ class MapleCastLiveBoardApp:
                 self.update_memory_badge()
             self._last_channel_error = f"No se pudo verificar CH. {t_ch:02d} tras 3 intentos (quedó en CH. {last_seen_ch or '?'})."
             if getattr(self, "_metrics", None) is not None:
-                self._metrics.record_channel(self.current_map_key, self.current_map_label, False, time.time() - ch_t0, channel=t_ch)
+                self._metrics.record_channel(self.current_map_key, self.current_map_label, False, time.time() - ch_t0, channel=t_ch, emit_telemetry=False)
             self.log_event(
                 f"❌ No se pudo verificar Ch {t_ch:02d} tras 3 intentos (quedó en Ch {last_seen_ch}) -> canal omitido sin castear."
             )
@@ -12224,7 +12244,7 @@ class MapleCastLiveBoardApp:
                         }
                         self._metrics.record_frenzy(recast=True)
                         self._metrics.record_channel(
-                            self.current_map_key, self.current_map_label, False, time.time() - ch_t0, channel=t_ch, meta=_ch_meta
+                            self.current_map_key, self.current_map_label, False, time.time() - ch_t0, channel=t_ch, meta=_ch_meta, emit_telemetry=False
                         )
                     self._last_channel_error = (
                         f"Frenzy sin respuesta visual tras doble casteo en '{self.current_map_label}' (CH. {t_ch:02d})."
@@ -14515,7 +14535,7 @@ class MapleCastLiveBoardApp:
                     continue
 
                 interval_sec = parse_interval_seconds(self._interval_text_cache, default_sec=510.0)
-                effective_interval = compute_effective_cycle_interval(interval_sec, dur)
+                effective_interval = compute_effective_cycle_interval(interval_sec, dur, had_retry_pass=bool(failed_retry_queue))
                 if effective_interval < interval_sec - 1.0:
                     self.log_event(
                         f"⏱️ Ajuste anti-SLA: ronda duró {dur}s -> próximo ciclo en {int(round(effective_interval))}s (base {int(round(interval_sec))}s)."

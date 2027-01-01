@@ -302,7 +302,7 @@ class SessionMetricsTracker:
         idx = int(round((max(0.0, min(100.0, float(p))) / 100.0) * (len(arr) - 1)))
         return arr[idx]
 
-    def record_channel(self, map_key, label, ok, elapsed_sec=0.0, channel=None, meta=None):
+    def record_channel(self, map_key, label, ok, elapsed_sec=0.0, channel=None, meta=None, emit_telemetry=True):
         with self._lock:
             dur = max(0.0, float(elapsed_sec or 0.0))
             row = self._ensure_map_locked(map_key, label)
@@ -349,7 +349,8 @@ class SessionMetricsTracker:
                     self.cc_switch_times.append(float(clean_meta["cc_switch_sec"]))
                 if clean_meta.get("stream_frozen") is True:
                     self.stream_frozen_count += 1
-        self._emit_telemetry(ch_ev)
+        if emit_telemetry:
+            self._emit_telemetry(ch_ev)
 
     def record_map_recovered(self, map_key):
         with self._lock:

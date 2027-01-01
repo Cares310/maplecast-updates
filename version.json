@@ -1,7 +1,7 @@
 {
-  "version": "1.2.28",
-  "released_at": "2026-12-31",
-  "notes": "Soni3Laws v1.2.28: endurece detect_escape_menu_cv y detect_channel_dialog_cv contra falsos positivos en mapas nevados/cian (Harsh Winter 4); re-castea el canal previo si muere inmediatamente (<12s) y aplica salto defensivo en combate al rechazarse CC sin fade negro; extiende espera en pantalla negra de cambio de canal hasta 5.5s (reduciendo sleep ciego inicial a 0.06s); soporta paneles SEARCH compactos (>=54px) en CRD; agrega compensacion anti-deriva SLA (<9 min) y deduplicacion thread-safe de lag_alert.",
+  "version": "1.2.29",
+  "released_at": "2027-01-01",
+  "notes": "Soni3Laws v1.2.29: verifica transicion real en click_go_now_if_present y respaldo Enter en 3er intento de SEARCH (Gob's Workshop 3/5); agrega salto evasivo y espera escalonada ante bloqueo de combate al abrir '|'; refuerza recorte anti-SLA tras rondas con Pasada 2; corrige skipped_cc en verificacion directa y elimina evento channel_error duplicado sin causa.",
   "files": [
     "app_live_board.py",
     "support_tools.py",
@@ -28,6 +28,6 @@
     "assets/geardock_icon.png"
   ],
   "exe_file": "Soni3Laws.exe",
-  "exe_url": "https://github.com/Cares310/maplecast-updates/releases/download/v1.2.28/Soni3Laws.exe",
-  "exe_sha256": "0f3c1257ed211336a9093f6eb16c9545153d75ed139b3b2a0d177c021ac9e0e9"
+  "exe_url": "https://github.com/Cares310/maplecast-updates/releases/download/v1.2.29/Soni3Laws.exe",
+  "exe_sha256": "519082668744cbd3e7a589405f2ec0e3fc055ef826d9c65e63cb12fd5e9ef119"
 }
