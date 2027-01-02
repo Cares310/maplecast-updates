@@ -424,8 +424,10 @@ def merge_live_rows_ordered(
                     ent.status = "Casteado"
                 else:
                     ent.status = "Pendiente"
-            elif ent.status == "Casteado" and i > frontier_idx and any(ch_v not in ent.cast_channels for ch_v in ent.channels):
-                ent.status = "Pendiente"
+            elif ent.status == "Casteado" and any(ch_v not in ent.cast_channels for ch_v in ent.channels):
+                ent.status = "Pendiente" if (frontier_idx < 0 or i > frontier_idx) else "Nuevo CH"
+            elif ent.status == "Nuevo CH" and ent.channels and all(ch_v in ent.cast_channels for ch_v in ent.channels):
+                ent.status = "Casteado"
         else:
             ent = LiveMapEntry(
                 k, r["label"], r["channels"],

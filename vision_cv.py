@@ -1561,6 +1561,60 @@ def compute_gameplay_activity_diff_cv(img_a, img_b, region=None):
         return 0.0
 
 
+def compute_center_cast_signal_cv(img_a, img_b, region=None):
+    """Compara el cambio en el recorte central sobre el personaje vs fondo externo
+    y mide ganancia de píxeles con firma de aura/destello Frenzy para confirmar 1 solo casteo."""
+    zero = {"center_diff": 0.0, "outer_diff": 0.0, "aura_gain": 0.0}
+    if not CV_AVAILABLE:
+        return zero
+    try:
+        a = to_bgr(img_a)
+        b = to_bgr(img_b)
+        if a is None or b is None:
+            return zero
+        if region is not None and len(region) == 4:
+            rx0, ry0, rx1, ry1 = [int(v) for v in region]
+            a = a[max(0, ry0):min(a.shape[0], ry1), max(0, rx0):min(a.shape[1], rx1)]
+            b = b[max(0, ry0):min(b.shape[0], ry1), max(0, rx0):min(b.shape[1], rx1)]
+        if a.size == 0 or b.size == 0:
+            return zero
+        ah, aw = a.shape[:2]
+        bh, bw = b.shape[:2]
+
+        # Recorte central pequeño sobre el personaje
+        cy0a, cy1a = int(ah * 0.32), max(int(ah * 0.32) + 1, int(ah * 0.70))
+        cx0a, cx1a = int(aw * 0.34), max(int(aw * 0.34) + 1, int(aw * 0.66))
+        cy0b, cy1b = int(bh * 0.32), max(int(bh * 0.32) + 1, int(bh * 0.70))
+        cx0b, cx1b = int(bw * 0.34), max(int(bw * 0.34) + 1, int(bw * 0.66))
+        ca = cv2.resize(a[cy0a:cy1a, cx0a:cx1a], (96, 64))
+        cb = cv2.resize(b[cy0b:cy1b, cx0b:cx1b], (96, 64))
+        center_diff = float(cv2.absdiff(cv2.cvtColor(ca, cv2.COLOR_BGR2GRAY), cv2.cvtColor(cb, cv2.COLOR_BGR2GRAY)).mean())
+
+        # Franjas externas izquierda y derecha para descontar ruido global/farm
+        oy0a, oy1a = int(ah * 0.25), max(int(ah * 0.25) + 1, int(ah * 0.80))
+        oy0b, oy1b = int(bh * 0.25), max(int(bh * 0.25) + 1, int(bh * 0.80))
+        la = cv2.cvtColor(cv2.resize(a[oy0a:oy1a, int(aw * 0.10):max(int(aw * 0.10) + 1, int(aw * 0.30))], (48, 64)), cv2.COLOR_BGR2GRAY)
+        lb = cv2.cvtColor(cv2.resize(b[oy0b:oy1b, int(bw * 0.10):max(int(bw * 0.10) + 1, int(bw * 0.30))], (48, 64)), cv2.COLOR_BGR2GRAY)
+        ra = cv2.cvtColor(cv2.resize(a[oy0a:oy1a, int(aw * 0.70):max(int(aw * 0.70) + 1, int(aw * 0.90))], (48, 64)), cv2.COLOR_BGR2GRAY)
+        rb = cv2.cvtColor(cv2.resize(b[oy0b:oy1b, int(bw * 0.70):max(int(bw * 0.70) + 1, int(bw * 0.90))], (48, 64)), cv2.COLOR_BGR2GRAY)
+        outer_diff = float(0.5 * (cv2.absdiff(la, lb).mean() + cv2.absdiff(ra, rb).mean()))
+
+        def _aura_ratio(patch):
+            pb, pg, pr = patch[:, :, 0].astype(np.int16), patch[:, :, 1].astype(np.int16), patch[:, :, 2].astype(np.int16)
+            sat = np.maximum(np.maximum(pr, pg), pb) - np.minimum(np.minimum(pr, pg), pb)
+            mask = (pb > 135) & ((pb > pg + 18) | (pr > 135)) & (sat > 35)
+            return float(mask.mean())
+
+        aura_gain = max(0.0, _aura_ratio(cb) - _aura_ratio(ca))
+        return {
+            "center_diff": round(center_diff, 3),
+            "outer_diff": round(outer_diff, 3),
+            "aura_gain": round(aura_gain, 4),
+        }
+    except Exception:
+        return zero
+
+
 def detect_burning_stage_banner_cv(img, region=None):
     """
     Detecta el banner horizontal oscuro con bordes finos dorados/brillantes y hojas de arce

@@ -37,6 +37,7 @@ COL_APP_EVENTS = "s3l_app_events"
 MAX_OUTBOX_BYTES = 4_000_000
 MAX_OUTBOX_LINES = 3000
 MAX_BATCH_SIZE = 15
+HEARTBEAT_INTERVAL_SEC = 60.0
 MAX_SCREENSHOT_BYTES = 85_000
 MAX_SCREENSHOT_DATA_URL_LEN = 155_000
 
@@ -566,7 +567,7 @@ class FirebaseTelemetryClient:
         raw_lines = self._read_outbox_lines()
         batch_lines = raw_lines[:MAX_BATCH_SIZE]
         now = time.time()
-        need_hb = (now - self._last_heartbeat_ts) >= 25.0
+        need_hb = (now - self._last_heartbeat_ts) >= HEARTBEAT_INTERVAL_SEC
         if not batch_lines and not need_hb:
             return True
         try:
@@ -585,7 +586,7 @@ class FirebaseTelemetryClient:
                     for hk, hv in self._last_health.items():
                         if not str(hk).startswith("_"):
                             pc_info.setdefault(hk, hv)
-            if need_hb or batch_lines:
+            if need_hb:
                 t_hb0 = time.monotonic()
                 r_pc = requests.patch(
                     f"{self._firestore_base}/{COL_PCS}/{self.pc_id}",
@@ -594,6 +595,12 @@ class FirebaseTelemetryClient:
                     timeout=8.0,
                 )
                 self._last_fb_rtt_ms = max(1, int(round((time.monotonic() - t_hb0) * 1000.0)))
+                if r_pc.status_code == 429:
+                    with self._lock:
+                        self._last_status = "Cuota Firestore (429)"
+                        self._last_error = r_pc.text[:160]
+                        self._backoff_sec = 300.0
+                    return False
                 if r_pc.status_code not in (200, 201):
                     with self._lock:
                         self._last_status = f"Error Firestore {r_pc.status_code}"
@@ -631,6 +638,12 @@ class FirebaseTelemetryClient:
                     with self._lock:
                         self._last_status = "Evento omitido (400)"
                         self._last_error = r_ev.text[:160]
+                elif r_ev.status_code == 429:
+                    with self._lock:
+                        self._last_status = "Cuota Firestore (429)"
+                        self._last_error = r_ev.text[:160]
+                        self._backoff_sec = 300.0
+                    break
                 else:
                     with self._lock:
                         self._last_status = f"Error evento {r_ev.status_code}"
@@ -659,8 +672,8 @@ class FirebaseTelemetryClient:
                 ok = self.flush_once()
                 if not ok:
                     with self._lock:
-                        wait_s = min(45.0, self._backoff_sec)
-                        self._backoff_sec = min(45.0, self._backoff_sec * 1.7)
+                        wait_s = min(300.0, self._backoff_sec)
+                        self._backoff_sec = min(300.0, self._backoff_sec * 1.7)
                 else:
                     wait_s = 0.6 if self._read_outbox_lines() else 5.0
             else:

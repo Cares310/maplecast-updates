@@ -1466,7 +1466,8 @@
 
             const sig = JSON.stringify({ page, worker, afk_cards, ss: shift_summary, n: parsedRows.length, h: parsedRows.slice(0, 5).map(r => r.detail) });
             const now = Date.now();
-            if (!force && sig === lastSig && (now - lastSentAt) < 25000) return;
+            const minIdleMs = document.hidden ? 300000 : 120000;
+            if (!force && sig === lastSig && (now - lastSentAt) < minIdleMs) return;
             lastSig = sig; lastSentAt = now;
             const snapId = `snap_${page.toLowerCase().replace(/[^a-z0-9]/g, "_") || "admin"}_${worker.toLowerCase() || "all"}`;
             const snapData = {
@@ -1531,7 +1532,7 @@
 
         showAdminBadge("🟡 Cloud Hub iniciando (clic p/config)", "#FFD54F", true);
         setTimeout(() => scrapeAndPush(true), 2000);
-        setInterval(() => scrapeAndPush(false), 15000);
+        setInterval(() => scrapeAndPush(false), 30000);
         console.log("[Soni3Laws Live Bridge v5.14] Modo Admin Firebase activo ->", FB_PROJECT_ID);
     }
 

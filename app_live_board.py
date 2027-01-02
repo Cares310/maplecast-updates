@@ -205,7 +205,9 @@ LIVE_REFRESH_INTERVAL_SEC = 15.0
 BRIDGE_STALE_SEC = 120.0
 BRIDGE_CMD_TTL_SEC = 180.0
 APP_NAME = "Soni3Laws"
-APP_VERSION = "1.2.29"
+APP_VERSION = "1.2.30"
+ONNX_DATASET_MAX_IMAGES = 250
+ONNX_MINIMAP_MAX_PER_MAP = 12
 REQUIRED_USERSCRIPT_MIN_VER = (5, 6)
 PRIORITY_WATCH_ROUNDS = 2
 MAX_CONSECUTIVE_ABORTED_ROUNDS = 3
@@ -1140,6 +1142,82 @@ def compute_effective_cycle_interval(interval_sec, round_duration_sec, target_fl
     return max(floor_v, base - max(0.0, trim))
 
 
+def select_next_map_index(remaining_pending, now_ts=None, urgent_sec=150.0):
+    """Urgentes Primero (EDF): prioriza mapas próximos a vencer (<= urgent_sec) o con alerta roja
+    sobre mapas nuevos, para evitar que una ola de mapas nuevos haga morir los activos."""
+    if not remaining_pending:
+        return 0
+    now = float(now_ts if now_ts is not None else time.time())
+    best_idx = None
+    best_te = None
+    for idx, ent in enumerate(remaining_pending):
+        te = float(getattr(ent, "timer_end", 0.0) or 0.0)
+        is_red = bool(getattr(ent, "alert_red", False))
+        rem = (te - now) if te > 0 else None
+        is_urgent = (rem is not None and rem <= float(urgent_sec)) or (is_red and rem is not None)
+        if is_urgent:
+            if best_te is None or te < best_te:
+                best_te = te
+                best_idx = idx
+    return best_idx if best_idx is not None else 0
+
+
+def should_start_round_early(
+    entries,
+    rem_sec,
+    avg_tp_sec=6.0,
+    avg_ch_sec=5.6,
+    safety_margin_sec=35.0,
+    now_ts=None,
+):
+    """Decide en ciudad si hay mapas o canales nuevos suficientes para poner en riesgo
+    los mapas activos antes de su vencimiento. Devuelve (bool, motivo)."""
+    if not entries or float(rem_sec) <= 5.0:
+        return (False, "")
+    now = float(now_ts if now_ts is not None else time.time())
+    new_maps = 0
+    new_chs = 0
+    earliest_rem = None
+    total_maps = len(entries)
+    total_chs = 0
+    for ent in entries:
+        chs = list(getattr(ent, "channels", None) or ())
+        cast_chs = set(getattr(ent, "cast_channels", None) or ())
+        total_chs += len(chs)
+        te = float(getattr(ent, "timer_end", 0.0) or 0.0)
+        if te > 0 and cast_chs:
+            r_s = te - now
+            if earliest_rem is None or r_s < earliest_rem:
+                earliest_rem = r_s
+            missing = sum(1 for c in chs if c not in cast_chs)
+            if missing > 0:
+                new_chs += missing
+        else:
+            new_maps += 1
+            new_chs += len(chs)
+    if new_maps == 0 and new_chs == 0:
+        return (False, "")
+    if earliest_rem is None:
+        return (False, "")
+    est_round = (
+        total_maps * max(2.0, float(avg_tp_sec or 6.0))
+        + total_chs * max(2.0, float(avg_ch_sec or 5.6))
+        + max(0.0, float(safety_margin_sec))
+    )
+    if (float(rem_sec) + est_round) >= earliest_rem:
+        parts = []
+        if new_maps:
+            parts.append(f"+{new_maps} mapa(s)")
+        if new_chs:
+            parts.append(f"+{new_chs} CH")
+        reason = (
+            f"{', '.join(parts)} · est. ronda {int(round(est_round))}s + espera {int(round(rem_sec))}s "
+            f">= vencimiento {int(round(earliest_rem))}s"
+        )
+        return (True, reason)
+    return (False, "")
+
+
 def build_layout_safe_search_text(search_term):
     compact = re.sub(r'\s+', '', str(search_term or ""))
     if not compact:
@@ -1827,6 +1905,10 @@ class MapleCastLiveBoardApp:
         self.current_map_label = None
         self._last_teleported_map_key = ""
         self._last_teleported_map_label = ""
+        self._force_next_channel_verify = False
+        self._onnx_ds_lock = threading.RLock()
+        self._onnx_ds_last_ts = {}
+        self._onnx_ds_cap_logged = False
         self.current_channel = None
         self.last_scan_time = 0.0
         self._entries_lock = threading.RLock()
@@ -2030,6 +2112,9 @@ class MapleCastLiveBoardApp:
         self.confirm_frenzy_var = tk.BooleanVar(value=True)
         self._confirm_frenzy_cache = True
         self.confirm_frenzy_var.trace_add("write", lambda *_: setattr(self, "_confirm_frenzy_cache", bool(self.confirm_frenzy_var.get())))
+        self.collect_onnx_dataset_var = tk.BooleanVar(value=False)
+        self._collect_onnx_dataset_cache = False
+        self.collect_onnx_dataset_var.trace_add("write", lambda *_: setattr(self, "_collect_onnx_dataset_cache", bool(self.collect_onnx_dataset_var.get())))
         self.combat_jump_cc_var = tk.BooleanVar(value=True)
         self._combat_jump_cc_cache = True
         self.combat_jump_cc_var.trace_add("write", lambda *_: setattr(self, "_combat_jump_cc_cache", bool(self.combat_jump_cc_var.get())))
@@ -2292,6 +2377,7 @@ class MapleCastLiveBoardApp:
             self.ui_theme_var.set(str(data["ui_theme"]).strip().lower())
         for k, var, is_bool in (
             ("confirm_frenzy", self.confirm_frenzy_var, True),
+            ("collect_onnx_dataset", self.collect_onnx_dataset_var, True),
             ("combat_jump_cc", self.combat_jump_cc_var, True),
             ("pause_on_sos", self.pause_on_sos_var, True),
             ("defensive_buff_key", self.defensive_buff_key_var, False),
@@ -2400,6 +2486,7 @@ class MapleCastLiveBoardApp:
         self.cfg["last_familiar_recharge_ts"] = float(getattr(self, "_last_familiar_recharge_ts", 0.0) or 0.0)
         self.cfg["auto_fsr"] = bool(self.auto_fsr_var.get())
         self.cfg["confirm_frenzy"] = bool(self.confirm_frenzy_var.get())
+        self.cfg["collect_onnx_dataset"] = bool(self.collect_onnx_dataset_var.get())
         self.cfg["combat_jump_cc"] = bool(self.combat_jump_cc_var.get())
         self.cfg["pause_on_sos"] = bool(self.pause_on_sos_var.get())
         self.cfg["defensive_buff_key"] = (self.defensive_buff_key_var.get() or "").strip().lower()
@@ -4143,6 +4230,7 @@ class MapleCastLiveBoardApp:
             ("Reanudar automáticamente al detectar el juego", self.guardian_auto_resume_var),
             ("Pausar y alertar ante ventanas inesperadas", self.guardian_pause_popup_var),
             ("Confirmar casteo de Frenzy y recastear si falla", self.confirm_frenzy_var),
+            ("Recolectar dataset ONNX (máx. 250 capturas)", self.collect_onnx_dataset_var),
             ("Salto anti-combate al cambiar de canal", self.combat_jump_cc_var),
             ("Pausar automáticamente si hay SOS activo", self.pause_on_sos_var),
             ("Activar Buff de Ciudad al regresar", self.auto_town_buff_f6_var),
@@ -4571,6 +4659,8 @@ class MapleCastLiveBoardApp:
         w_ac.pack(side="left", padx=(8, 0))
         w_sp, _ = self._make_btn(l_btns, "Exportar soporte", self.export_support_zip_dialog, bg=T["TEAL_BTN_BG"], fg=T["TEAL_BTN_FG"], hover_bg=T["TEAL_BTN_HOVER"], border=T["TEAL_BTN_BD"], font=("Segoe UI", 8, "bold"), padx=10, pady=4)
         w_sp.pack(side="right")
+        w_ds, _ = self._make_btn(l_btns, "Exportar dataset (.zip)", self.export_dataset_zip_dialog, bg=T["BTN_BG"], fg=T["BTN_FG"], hover_bg=T["BTN_HOVER"], border=T["BTN_BD"], font=("Segoe UI", 8, "bold"), padx=10, pady=4)
+        w_ds.pack(side="right", padx=(0, 8))
         w_sd, _ = self._make_btn(l_btns, "Enviar a Discord", self.send_support_to_discord_dialog, bg=T["INDIGO_BTN_BG"], fg=T["INDIGO_BTN_FG"], hover_bg=T["INDIGO_BTN_HOVER"], border=T["INDIGO_BTN_BD"], font=("Segoe UI", 8, "bold"), padx=10, pady=4)
         w_sd.pack(side="right", padx=(0, 8))
 
@@ -5063,6 +5153,113 @@ class MapleCastLiveBoardApp:
         except Exception as e:
             self.set_status(f"Error exportando soporte: {e}", "#F87171")
             messagebox.showerror("Error exportando soporte", str(e))
+
+    def _collect_onnx_sample_async(self, tag, img=None, map_key=None):
+        """Guarda en segundo plano capturas locales para entrenar ONNX (UI y minimapa auto-etiquetado)."""
+        if not getattr(self, "_collect_onnx_dataset_cache", False):
+            return
+        safe_tag = re.sub(r"[^a-z0-9_-]", "", str(tag or "ui").lower())[:24] or "ui"
+        safe_mk = re.sub(r"[^a-z0-9_-]", "", str(map_key or "unknown").lower())[:48] or "unknown"
+        now = time.time()
+        min_cd = 3600.0 if safe_tag == "frenzy_cast" else (180.0 if safe_tag == "minimap" else 300.0)
+        ck = (safe_tag, safe_mk)
+        lock = getattr(self, "_onnx_ds_lock", None)
+        if lock is None:
+            return
+        with lock:
+            last_map = getattr(self, "_onnx_ds_last_ts", {})
+            if (now - float(last_map.get(ck, 0.0))) < min_cd:
+                return
+            last_map[ck] = now
+            self._onnx_ds_last_ts = last_map
+
+        def _worker():
+            try:
+                if safe_tag == "minimap":
+                    m_dir = os.path.join(DATA_DIR, "dataset_maps", safe_mk)
+                    os.makedirs(m_dir, exist_ok=True)
+                    existing_m = [f for f in os.listdir(m_dir) if f.lower().endswith((".jpg", ".png"))]
+                    if len(existing_m) >= ONNX_MINIMAP_MAX_PER_MAP:
+                        return
+                    src_img = img
+                    if src_img is None:
+                        src_img, _, _ = self._grab_full_screen_for_cv()
+                    if src_img is None:
+                        return
+                    if not isinstance(src_img, Image.Image):
+                        return
+                    sw, sh = src_img.size
+                    crop_box = (0, 0, min(sw, max(160, int(sw * 0.28))), min(sh, max(140, int(sh * 0.30))))
+                    crop_im = src_img.crop(crop_box).convert("RGB")
+                    out_fn = os.path.join(m_dir, f"{safe_mk}_{time.strftime('%Y%m%d_%H%M%S')}_{len(existing_m)+1:02d}.jpg")
+                    crop_im.save(out_fn, format="JPEG", quality=85)
+                    return
+
+                r_dir = os.path.join(DATA_DIR, "dataset_raw")
+                os.makedirs(r_dir, exist_ok=True)
+                existing_r = [f for f in os.listdir(r_dir) if f.lower().endswith((".jpg", ".png"))]
+                if len(existing_r) >= ONNX_DATASET_MAX_IMAGES:
+                    if not getattr(self, "_onnx_ds_cap_logged", False):
+                        self._onnx_ds_cap_logged = True
+                        self._collect_onnx_dataset_cache = False
+                        self.log_event(f"📸 Dataset ONNX alcanzó el tope ({ONNX_DATASET_MAX_IMAGES} capturas) -> recolección pausada.")
+                    return
+                src_img = img
+                if src_img is None:
+                    src_img, _, _ = self._grab_full_screen_for_cv()
+                if src_img is None or not isinstance(src_img, Image.Image):
+                    return
+                rgb = src_img.convert("RGB")
+                out_fn = os.path.join(r_dir, f"{safe_tag}_{safe_mk}_{time.strftime('%Y%m%d_%H%M%S')}.jpg")
+                rgb.save(out_fn, format="JPEG", quality=82)
+            except Exception:
+                pass
+
+        threading.Thread(target=_worker, name="OnnxDatasetCollector", daemon=True).start()
+
+    def export_dataset_zip_dialog(self):
+        default_name = f"soni3laws_dataset_{time.strftime('%Y%m%d_%H%M%S')}.zip"
+        out_path = filedialog.asksaveasfilename(
+            parent=self.root,
+            title="Guardar dataset ONNX (.zip)",
+            initialdir=DATA_DIR,
+            initialfile=default_name,
+            defaultextension=".zip",
+            filetypes=[("Archivo ZIP", "*.zip")],
+        )
+        if not out_path:
+            return
+        try:
+            count = 0
+            with zipfile.ZipFile(out_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                for sub in ("dataset_raw", "dataset_maps"):
+                    root_sub = os.path.join(DATA_DIR, sub)
+                    if not os.path.isdir(root_sub):
+                        continue
+                    for dirpath, _dirnames, filenames in os.walk(root_sub):
+                        for fn in filenames:
+                            full = os.path.join(dirpath, fn)
+                            arc = os.path.relpath(full, DATA_DIR)
+                            zf.write(full, arcname=arc)
+                            count += 1
+            if count == 0:
+                messagebox.showinfo(
+                    "Dataset vacío",
+                    "Aún no hay capturas en dataset_raw/ ni dataset_maps/.\nActiva 'Recolectar dataset ONNX' en Ajustes y deja correr el bot.",
+                )
+                try:
+                    os.remove(out_path)
+                except Exception:
+                    pass
+                return
+            self.set_status(f"📸 Dataset exportado ({count} imágenes): {os.path.basename(out_path)}", self._ui_colors["OK_FG"])
+            messagebox.showinfo(
+                "Dataset exportado",
+                f"Se creó el archivo:\n{out_path}\n\nIncluye {count} captura(s) en dataset_raw/ y dataset_maps/.",
+            )
+        except Exception as e:
+            self.set_status(f"Error exportando dataset: {e}", "#F87171")
+            messagebox.showerror("Error exportando dataset", str(e))
 
     # ------------------------------------------------------------------
     # ------------------------------------------------------------------
@@ -6640,6 +6837,10 @@ class MapleCastLiveBoardApp:
         self.current_map_label = None
         self._last_teleported_map_key = ""
         self._last_teleported_map_label = ""
+        self._force_next_channel_verify = False
+        self._onnx_ds_lock = threading.RLock()
+        self._onnx_ds_last_ts = {}
+        self._onnx_ds_cap_logged = False
         self.current_channel = None
         self.last_scan_time = 0.0
         self.update_memory_badge()
@@ -9603,6 +9804,8 @@ class MapleCastLiveBoardApp:
                 self._close_channel_dialog_clean()
             self.log_event(f"🧭 Panel de ruta detectado ({display_name}) -> clic en [Go Now]...")
             self.set_status(f"🧭 Clic en [Go Now] ➔ viajando a {display_name}...", "#FFD54F")
+            self._force_next_channel_verify = True
+            self._collect_onnx_sample_async("go_now", map_key=re.sub(r"[^a-z0-9]", "", str(display_name or "").lower()))
             if getattr(self, "_metrics", None) is not None:
                 self._metrics.record_incident("go_now")
                 self._metrics.record_event(
@@ -10369,10 +10572,15 @@ class MapleCastLiveBoardApp:
         # Breve pausa para que MapleStory transfiera el foco del cuadro SEARCH al modal recién abierto
         time.sleep(0.06)
         pydirectinput.press("enter")
-        time.sleep(0.28)
-        if self.stop_requested:
-            return False
-        pos2 = self.check_teleport_confirm_on_screen()
+        pos2 = None
+        poll_end = time.time() + 0.28
+        for _ in range(7):
+            time.sleep(0.04)
+            if self.stop_requested:
+                return False
+            pos2 = self.check_teleport_confirm_on_screen()
+            if pos2 is None or time.time() >= poll_end:
+                break
         if pos2 is None:
             return True
         # Si sigue abierto, clicar directamente OK (evita un 2.º Enter ciego que podría abrir el chat)
@@ -10534,7 +10742,13 @@ class MapleCastLiveBoardApp:
         if not self._is_world_map_search_open():
             time.sleep(0.28 if self.current_map_key == "town" else 0.18)
             pydirectinput.press(wmap_k)
-            time.sleep(0.55)
+            _wmap_end = time.time() + 0.55
+            for _ in range(14):
+                if self.stop_requested or time.time() >= _wmap_end:
+                    break
+                if self._is_world_map_search_open():
+                    break
+                time.sleep(0.04)
             if not self._is_world_map_search_open() and not self.stop_requested:
                 located = self.auto_locate_world_map_search(save_if_drifted=True)
                 if located is not None:
@@ -10565,7 +10779,13 @@ class MapleCastLiveBoardApp:
                             pyautogui.click(safe_pt[0], safe_pt[1])
                     time.sleep(0.12)
                     pydirectinput.press(wmap_k)
-                    time.sleep(0.55)
+                    _wmap_end2 = time.time() + 0.55
+                    for _ in range(14):
+                        if self.stop_requested or time.time() >= _wmap_end2:
+                            break
+                        if self._is_world_map_search_open():
+                            break
+                        time.sleep(0.04)
                     if not self._is_world_map_search_open() and not self.stop_requested:
                         located = self.auto_locate_world_map_search(save_if_drifted=True)
                         if located is not None:
@@ -11192,6 +11412,7 @@ class MapleCastLiveBoardApp:
         if loaded and not self.stop_requested:
             self._last_teleported_map_key = base_key
             self._last_teleported_map_label = display_name
+            self._collect_onnx_sample_async("minimap", map_key=base_key)
         return loaded and not self.stop_requested
 
     # ------------------------------------------------------------------
@@ -11876,7 +12097,10 @@ class MapleCastLiveBoardApp:
         Devuelve True (OK verificado), False (error de canal sin castear) o 'DEAD' (murió y ya se revivió)."""
         t_ch = max(1, min(31, int(target_ch)))
         self._last_channel_error = ""
-        strict_verify = bool(getattr(self, "_verify_channel_cache", False)) or bool(force_strict_verify)
+        force_after_inc = bool(getattr(self, "_force_next_channel_verify", False))
+        strict_verify = bool(getattr(self, "_verify_channel_cache", False)) or bool(force_strict_verify) or force_after_inc
+        if force_after_inc:
+            self._force_next_channel_verify = False
         do_frenzy_confirm = bool(getattr(self, "_confirm_frenzy_cache", False)) or bool(force_frenzy_confirm)
         ch_t0 = time.time()
         revive_epoch_start = int(getattr(self, "_revive_epoch", 0))
@@ -12096,6 +12320,7 @@ class MapleCastLiveBoardApp:
                 self.current_channel = last_seen_ch
                 self.update_memory_badge()
             self._last_channel_error = f"No se pudo verificar CH. {t_ch:02d} tras 3 intentos (quedó en CH. {last_seen_ch or '?'})."
+            self._force_next_channel_verify = True
             if getattr(self, "_metrics", None) is not None:
                 self._metrics.record_channel(self.current_map_key, self.current_map_label, False, time.time() - ch_t0, channel=t_ch, emit_telemetry=False)
             self.log_event(
@@ -12150,13 +12375,18 @@ class MapleCastLiveBoardApp:
         pre_cast_img0 = None
         pre_cast_img1 = None
         ambient_diff = 0.0
+        amb_center = 0.0
         sacred_warn = False
+        has_center_cv = bool(CV_VISION and vision_cv is not None and hasattr(vision_cv, "compute_center_cast_signal_cv"))
         if do_frenzy_confirm and CV_VISION and vision_cv is not None:
             try:
                 pre_cast_img0, _, _ = self._grab_full_screen_for_cv()
                 time.sleep(0.14)
                 pre_cast_img1, _, _ = self._grab_full_screen_for_cv()
                 ambient_diff = float(vision_cv.compute_gameplay_activity_diff_cv(pre_cast_img0, pre_cast_img1))
+                if has_center_cv:
+                    amb_sig = vision_cv.compute_center_cast_signal_cv(pre_cast_img0, pre_cast_img1)
+                    amb_center = float(amb_sig.get("center_diff", 0.0))
                 sacred_warn = bool(
                     hasattr(vision_cv, "detect_sacred_power_warning_cv")
                     and vision_cv.detect_sacred_power_warning_cv(pre_cast_img1)
@@ -12168,7 +12398,7 @@ class MapleCastLiveBoardApp:
         pydirectinput.keyDown(frenzy_k)
         time.sleep(0.09)
         pydirectinput.keyUp(frenzy_k)
-        time.sleep(0.45)
+        time.sleep(0.36 if has_center_cv else 0.45)
 
         if self.stop_requested:
             return False
@@ -12178,6 +12408,8 @@ class MapleCastLiveBoardApp:
         recast_done = False
         post_cast_img = None
         cast_diff = None
+        need_second_cast = True
+        center_confirmed = False
         if do_frenzy_confirm and pre_cast_img1 is not None and CV_VISION and vision_cv is not None:
             try:
                 post_cast_img, _, _ = self._grab_full_screen_for_cv()
@@ -12186,25 +12418,39 @@ class MapleCastLiveBoardApp:
                 ambiguous_noisy = (ambient_diff >= 1.0 and cast_diff <= max(1.2, ambient_diff * 1.28))
                 esc_closed = self.dismiss_escape_menu_if_open(context="frenzy_confirm")
                 npc_closed = self.dismiss_npc_dialog_if_open(context="frenzy_confirm")
-                if no_activity:
-                    self._click_game_focus_safe(relock=False)
-                    time.sleep(0.10)
+                if has_center_cv:
+                    sig = vision_cv.compute_center_cast_signal_cv(pre_cast_img1, post_cast_img)
+                    center_confirmed = (
+                        (sig["center_diff"] >= max(2.6, amb_center * 1.65) and sig["center_diff"] >= sig["outer_diff"] * 0.85)
+                        or (sig["aura_gain"] >= 0.015 and sig["center_diff"] >= 1.8)
+                    )
                 if esc_closed or npc_closed:
                     recast_done = True
                     self.log_event(f"🔁 Diálogo/Menú cerrado tras {frenzy_lbl} en Ch {t_ch:02d} -> recasteando Frenzy...")
                 elif no_activity:
                     recast_done = True
+                    self._click_game_focus_safe(relock=False)
+                    time.sleep(0.10)
                     self.log_event(f"🔁 Sin animación tras {frenzy_lbl} en Ch {t_ch:02d} (diff={cast_diff:.2f}) -> recasteando Frenzy...")
                 elif ambiguous_noisy:
                     recast_done = True
+                    self._click_game_focus_safe(relock=False)
+                    time.sleep(0.10)
                     self.log_event(
                         f"🔁 Actividad ambiental alta en Ch {t_ch:02d} (amb={ambient_diff:.2f}, cast={cast_diff:.2f}) -> recasteando Frenzy..."
                     )
                 elif sacred_warn:
                     recast_done = True
                     self.log_event(f"🔁 Mapa Sacred Power en Ch {t_ch:02d} -> recasteo preventivo de Frenzy...")
+                elif has_center_cv and center_confirmed:
+                    need_second_cast = False
+                elif has_center_cv:
+                    # Respaldo localizado: foco seguro + pausa corta para salir de caída/stun antes del 2.º pulso
+                    recast_done = True
+                    self._click_game_focus_safe(relock=False)
+                    time.sleep(0.25)
             except Exception:
-                pass
+                need_second_cast = True
         else:
             self.dismiss_escape_menu_if_open(context="frenzy_confirm")
             self.dismiss_npc_dialog_if_open(context="frenzy_confirm")
@@ -12212,16 +12458,19 @@ class MapleCastLiveBoardApp:
         if self.stop_requested:
             return False
 
-        # Doble casteo garantizado: SIEMPRE pulsar Espacio/Frenzy una 2.ª vez en cada mapa/canal
-        time.sleep(0.40)
-        pydirectinput.keyDown(frenzy_k)
-        time.sleep(0.09)
-        pydirectinput.keyUp(frenzy_k)
-        time.sleep(0.45)
-
         recast_diff = None
+        if need_second_cast:
+            # 2.º casteo de respaldo (o siempre cuando no hay confirmación localizada activa)
+            time.sleep(0.35 if (has_center_cv and recast_done) else 0.40)
+            pydirectinput.keyDown(frenzy_k)
+            time.sleep(0.09)
+            pydirectinput.keyUp(frenzy_k)
+            time.sleep(0.42)
+
         stream_frozen = bool(do_frenzy_confirm and pre_cast_img0 is not None and pre_cast_img1 is not None and ambient_diff <= 0.01)
-        if do_frenzy_confirm and post_cast_img is not None and cast_diff is not None and not self.stop_requested and CV_VISION and vision_cv is not None:
+        if stream_frozen:
+            self._force_next_channel_verify = True
+        if need_second_cast and do_frenzy_confirm and post_cast_img is not None and cast_diff is not None and not self.stop_requested and CV_VISION and vision_cv is not None:
             try:
                 post_recast_img, _, _ = self._grab_full_screen_for_cv()
                 recast_diff = float(vision_cv.compute_gameplay_activity_diff_cv(post_cast_img, post_recast_img))
@@ -12276,6 +12525,7 @@ class MapleCastLiveBoardApp:
 
         self.current_channel = t_ch
         self.update_memory_badge()
+        self._collect_onnx_sample_async("frenzy_cast", img=post_cast_img, map_key=self.current_map_key)
         if getattr(self, "_metrics", None) is not None:
             _ch_meta = {
                 "skipped_cc": bool(skipped_cc),
@@ -12343,6 +12593,7 @@ class MapleCastLiveBoardApp:
                 self.current_map_label = town_name or "Ciudad (Town)"
                 if after_feat is not None:
                     self._map_brain.learn("town", "Ciudad (Town)", after_feat)
+                self._collect_onnx_sample_async("minimap", map_key="town")
                 self.update_memory_badge()
                 self.log_event(
                     f"🏠 Regreso a ciudad ejecutado (Tecla {town_k.upper()} -> Enter"
@@ -13990,6 +14241,24 @@ class MapleCastLiveBoardApp:
                 if map_ch_consec_fail >= 2:
                     break
 
+            # Si llegó un canal nuevo en este mismo mapa mientras casteábamos, hacerlo aquí sin teleport extra
+            if ch_idx >= len(ordered_channels) and not self.stop_requested and map_ch_consec_fail < 2:
+                try:
+                    self.refresh_from_bridge_live(force=False)
+                except Exception:
+                    pass
+                with self._entries_lock:
+                    extra_chs = [
+                        int(c) for c in (ent.channels or ())
+                        if int(c) not in ent.cast_channels
+                        and int(c) not in cast_ok_chs
+                        and int(c) not in failed_chs
+                        and int(c) not in ordered_channels
+                    ]
+                if extra_chs:
+                    ordered_channels.extend(extra_chs)
+                    self.log_event(f"🆕 Canal(es) nuevo(s) en {ent.label} {extra_chs} -> casteando ahora antes de salir.")
+
         with self._entries_lock:
             self._active_visited_keys.add(ent.key)
 
@@ -14183,8 +14452,12 @@ class MapleCastLiveBoardApp:
                         ]
                         if not remaining_pending:
                             break
-                        ent = remaining_pending[0]
-                        next_map_chs = list(remaining_pending[1].channels) if len(remaining_pending) >= 2 else None
+                        pick_i = select_next_map_index(remaining_pending)
+                        ent = remaining_pending[pick_i]
+                        if pick_i > 0:
+                            self.log_event(f"⚡ Prioridad Urgente: '{ent.label}' adelantado por vencimiento próximo.")
+                        rest_pending = [x for j, x in enumerate(remaining_pending) if j != pick_i]
+                        next_map_chs = list(rest_pending[0].channels) if rest_pending else None
 
                     self._check_and_finish_current_map_after_menu()
                     if self.stop_requested:
@@ -14542,6 +14815,7 @@ class MapleCastLiveBoardApp:
                     )
                 self.next_cycle_timestamp = max(self.round_start_time + effective_interval, time.time() + 5.0)
                 town_wait_start = time.time()
+                last_early_check_ts = 0.0
                 alarm_30s_fired = False
                 while self.is_running and not self.stop_requested:
                     if self._is_familiar_recharge_due():
@@ -14555,6 +14829,33 @@ class MapleCastLiveBoardApp:
                     rem = int(max(0, round(self.next_cycle_timestamp - time.time())))
                     if rem <= 0:
                         break
+                    now_tw = time.time()
+                    if (now_tw - town_wait_start) >= 20.0 and (now_tw - last_early_check_ts) >= 5.0 and rem > 10:
+                        last_early_check_ts = now_tw
+                        try:
+                            self.refresh_from_bridge_live(force=False)
+                        except Exception:
+                            pass
+                        mt_obj = getattr(self, "_metrics", None)
+                        tp_est = 6.0
+                        ch_est = 5.6
+                        if mt_obj is not None:
+                            try:
+                                if getattr(mt_obj, "tp_times", None):
+                                    tp_est = max(2.5, sum(mt_obj.tp_times) / len(mt_obj.tp_times))
+                                if getattr(mt_obj, "channel_times", None):
+                                    ch_est = max(2.5, sum(mt_obj.channel_times) / len(mt_obj.channel_times))
+                            except Exception:
+                                pass
+                        with self._entries_lock:
+                            ents_snap = list(self.entries)
+                        go_early, early_reason = should_start_round_early(
+                            ents_snap, rem, avg_tp_sec=tp_est, avg_ch_sec=ch_est, now_ts=now_tw
+                        )
+                        if go_early:
+                            self.log_event(f"⚡ Arranque anticipado en ciudad: {early_reason} -> iniciando ronda ahora.")
+                            self.set_status("⚡ Arranque anticipado por mapas/canales nuevos...", "#34D399")
+                            break
                     self._check_and_handle_town_fsr(rem_sec=rem)
                     if self.stop_requested:
                         break

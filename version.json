@@ -1,7 +1,7 @@
 {
-  "version": "1.2.29",
-  "released_at": "2027-01-01",
-  "notes": "Soni3Laws v1.2.29: verifica transicion real en click_go_now_if_present y respaldo Enter en 3er intento de SEARCH (Gob's Workshop 3/5); agrega salto evasivo y espera escalonada ante bloqueo de combate al abrir '|'; refuerza recorte anti-SLA tras rondas con Pasada 2; corrige skipped_cc en verificacion directa y elimina evento channel_error duplicado sin causa.",
+  "version": "1.2.30",
+  "released_at": "2027-01-02",
+  "notes": "Soni3Laws v1.2.30: confirmacion localizada de 1 solo casteo (ROI central + aura Frenzy con respaldo automatico ante fallo/Sacred Power); fix de canales nuevos marcados como 'Casteado' ('Nuevo CH') + casteo inmediato sin salir del mapa; arranque anticipado en ciudad con calculo real de mapas/canales nuevos + Urgentes Primero (EDF); polling rapido en World Map/confirmacion; verificacion estricta tras go_now/error/stream_frozen; recolector automatico de dataset ONNX + Exportar dataset (.zip); ahorro de cuota Firestore (HB 60s, sin PATCH por lote, backoff 429).",
   "files": [
     "app_live_board.py",
     "support_tools.py",
@@ -28,6 +28,6 @@
     "assets/geardock_icon.png"
   ],
   "exe_file": "Soni3Laws.exe",
-  "exe_url": "https://github.com/Cares310/maplecast-updates/releases/download/v1.2.29/Soni3Laws.exe",
-  "exe_sha256": "519082668744cbd3e7a589405f2ec0e3fc055ef826d9c65e63cb12fd5e9ef119"
+  "exe_url": "https://github.com/Cares310/maplecast-updates/releases/download/v1.2.30/Soni3Laws.exe",
+  "exe_sha256": "297eafd275c37a1671f2e98cd79aff14fc1e698d9839b52f33eca4ac7dd0c13b"
 }
