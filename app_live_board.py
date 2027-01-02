@@ -205,7 +205,7 @@ LIVE_REFRESH_INTERVAL_SEC = 15.0
 BRIDGE_STALE_SEC = 120.0
 BRIDGE_CMD_TTL_SEC = 180.0
 APP_NAME = "Soni3Laws"
-APP_VERSION = "1.2.30"
+APP_VERSION = "1.2.31"
 ONNX_DATASET_MAX_IMAGES = 250
 ONNX_MINIMAP_MAX_PER_MAP = 12
 REQUIRED_USERSCRIPT_MIN_VER = (5, 6)
@@ -1140,6 +1140,23 @@ def compute_effective_cycle_interval(interval_sec, round_duration_sec, target_fl
     retry_trim = 15.0 if had_retry_pass else 0.0
     trim = min(base - floor_v, extra_dur * 0.45 + retry_trim)
     return max(floor_v, base - max(0.0, trim))
+
+
+def compute_round_anchor_ts(round_start_time, entries, max_lookback_sec=600.0):
+    """Ancla el inicio efectivo de la ronda al casteo previo más antiguo heredado (si se reanudó tras pausa)."""
+    orig_start = float(round_start_time)
+    anchor = orig_start
+    min_allowed = orig_start - float(max_lookback_sec)
+    for ent in (entries or ()):
+        if getattr(ent, "status", "") != "Casteado":
+            continue
+        te = float(getattr(ent, "timer_end", 0.0) or 0.0)
+        if te <= 0.0:
+            continue
+        cast_ts = te - 600.0
+        if min_allowed <= cast_ts < anchor:
+            anchor = cast_ts
+    return anchor
 
 
 def select_next_map_index(remaining_pending, now_ts=None, urgent_sec=150.0):
@@ -5005,6 +5022,8 @@ class MapleCastLiveBoardApp:
                     time.sleep(0.18)
                     self.log_event(f"🤖 IA cerró aviso inofensivo (Esc): {reason}")
                     return "DISMISSED"
+            if cat in ("none", "gameplay", "normal") and conf >= 0.65:
+                return "NONE"
             return "PAUSE_HUMAN"
         except Exception:
             return "UNAVAILABLE"
@@ -11016,10 +11035,13 @@ class MapleCastLiveBoardApp:
             time.sleep(0.10)
             if attempt == 1:
                 pyautogui.doubleClick(res_x, res_y, interval=0.09)
+            elif attempt == 2:
+                time.sleep(0.08)
+                pyautogui.doubleClick(res_x, res_y, interval=0.14)
             else:
                 pyautogui.click(res_x, res_y)
-                time.sleep(0.20)
-                pyautogui.doubleClick(res_x, res_y, interval=0.10)
+                time.sleep(0.22)
+                pyautogui.doubleClick(res_x, res_y, interval=0.16)
                 if attempt == max_attempts and not self.stop_requested:
                     time.sleep(0.15)
                     if self.check_teleport_confirm_on_screen() is None and self._is_world_map_search_open():
@@ -11149,6 +11171,7 @@ class MapleCastLiveBoardApp:
                         teleport_confirmed = True
                         used_go_now = True
                         break
+                    self.dismiss_stale_go_now_if_present()
                 time.sleep(0.05)
 
             if teleport_confirmed:
@@ -11168,6 +11191,28 @@ class MapleCastLiveBoardApp:
             # Revisar si [Go Now] estaba oculto detrás del World Map para ESTE mapa
             if not self.stop_requested and self.click_go_now_if_present(display_name):
                 return not self.stop_requested
+            # Respaldo OCR: confirmar si ya estábamos en el mapa objetivo (ej. tras reinicio manual que limpió memoria)
+            if not self.stop_requested and rmem is not None and getattr(self, "_verify_minimap_ocr_cache", True):
+                try:
+                    _fh_fb, mm_here_fb = self._capture_minimap_state()
+                    if mm_here_fb:
+                        with self._entries_lock:
+                            known_lbls_fb = [e.label for e in self.entries]
+                        mm_v_fb, mm_d_fb, _other_fb = rmem.verify_name(
+                            mm_here_fb, display_name, base_key,
+                            known_labels=known_lbls_fb,
+                            town_name=str(self.cfg.get("town_name") or ""),
+                        )
+                        if mm_v_fb == "match":
+                            self.current_map_key = base_key
+                            self.current_map_label = display_name
+                            self.update_memory_badge()
+                            self.log_event(
+                                f"📍 Minimapa OCR confirma que ya estás en '{display_name}' ({mm_d_fb}) -> continuando a canales."
+                            )
+                            return not self.stop_requested
+                except Exception:
+                    pass
             self._last_teleport_error = f"No se abrió confirmación de teleport para '{display_name}' ({effective_term}) tras 3 intentos de doble clic."
             if rmem is not None:
                 rmem.record_failure(base_key, display_name, reason=self._last_teleport_error, wrong_map=False)
@@ -11723,7 +11768,7 @@ class MapleCastLiveBoardApp:
                     self._dismiss_chat_input_if_stuck(context=f"{context}_popup")
                 return "CLEARED_POPUP"
 
-            if state == "GAMEPLAY" and save_on_unknown and self._ai_is_active():
+            if state == "GAMEPLAY" and save_on_unknown and context != "channel_open" and self._ai_is_active():
                 ai_pop = self._handle_popup_with_ai(
                     game_img, scan_box["left"], scan_box["top"],
                     context=context, target_label=target_label,
@@ -11738,6 +11783,8 @@ class MapleCastLiveBoardApp:
                     return "CLEARED_POPUP"
                 if ai_pop in ("ANTI_BOT", "DISCONNECT"):
                     return ai_pop
+                if ai_pop == "NONE":
+                    return "GAMEPLAY"
 
             if save_on_unknown:
                 snap = vision_cv.save_diagnostic_snapshot_cv(game_img, diag, f"{context}_fail", DEBUG_CV_DIR)
@@ -14808,12 +14855,21 @@ class MapleCastLiveBoardApp:
                     continue
 
                 interval_sec = parse_interval_seconds(self._interval_text_cache, default_sec=510.0)
-                effective_interval = compute_effective_cycle_interval(interval_sec, dur, had_retry_pass=bool(failed_retry_queue))
+                with self._entries_lock:
+                    ents_for_anchor = list(self.entries)
+                anchor_ts = compute_round_anchor_ts(self.round_start_time, ents_for_anchor)
+                effective_dur = max(dur, int(max(0.0, time.time() - anchor_ts)))
+                effective_interval = compute_effective_cycle_interval(interval_sec, effective_dur, had_retry_pass=bool(failed_retry_queue))
+                if anchor_ts < self.round_start_time - 1.0:
+                    offset_s = int(round(self.round_start_time - anchor_ts))
+                    self.log_event(
+                        f"⏱️ Ancla de ciclo ajustada -{offset_s}s por mapas ya casteados antes de reanudar (dur. ef. {effective_dur}s)."
+                    )
                 if effective_interval < interval_sec - 1.0:
                     self.log_event(
-                        f"⏱️ Ajuste anti-SLA: ronda duró {dur}s -> próximo ciclo en {int(round(effective_interval))}s (base {int(round(interval_sec))}s)."
+                        f"⏱️ Ajuste anti-SLA: ronda duró {effective_dur}s -> próximo ciclo en {int(round(effective_interval))}s (base {int(round(interval_sec))}s)."
                     )
-                self.next_cycle_timestamp = max(self.round_start_time + effective_interval, time.time() + 5.0)
+                self.next_cycle_timestamp = max(anchor_ts + effective_interval, time.time() + 5.0)
                 town_wait_start = time.time()
                 last_early_check_ts = 0.0
                 alarm_30s_fired = False

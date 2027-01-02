@@ -258,21 +258,51 @@ _ANTI_BOT_KEYWORDS = (
 )
 
 
+_NEGATION_PREFIX_RX = re.compile(
+    r"\b(?:no|not|none|without|sin|ning[uú]n[oa]?|neither|nor|zero|0)\b",
+    re.I,
+)
+
+
+def _has_unnegated_anti_bot_kw(text):
+    """True si alguna keyword anti-bot aparece sin negación explícita en la misma cláusula."""
+    s = str(text or "").lower()
+    if not s:
+        return False
+    for kw in _ANTI_BOT_KEYWORDS:
+        pat = re.escape(kw)
+        for m in re.finditer(pat, s):
+            start = m.start()
+            window_start = max(0, start - 45)
+            prefix = s[window_start:start]
+            # Cortar en límites de oración o cláusula para no heredar negaciones ajenas
+            parts = re.split(r"[.;:!?\n]", prefix)
+            clause_prefix = parts[-1] if parts else prefix
+            if _NEGATION_PREFIX_RX.search(clause_prefix):
+                continue
+            return True
+    return False
+
+
 def _is_anti_bot_signal(obj):
-    """Detecta en código Python cualquier señal de CAPTCHA / Lie Detector / anti-bot."""
+    """Detecta en código Python cualquier señal positiva de CAPTCHA / Lie Detector / anti-bot."""
     if not isinstance(obj, dict):
         return False
-    if str(obj.get("action") or "").strip().lower() == "pause_and_alert_human":
-        reason = str(obj.get("reason") or "").lower()
-        if any(kw in reason for kw in _ANTI_BOT_KEYWORDS) or reason == "anti_bot_detected":
-            return True
+    if obj.get("anti_bot") is True:
+        return True
     if str(obj.get("category") or "").strip().lower() == "anti_bot":
         return True
+    reason = str(obj.get("reason") or "").strip().lower()
+    if reason == "anti_bot_detected":
+        return True
+    if str(obj.get("action") or "").strip().lower() == "pause_and_alert_human":
+        if _has_unnegated_anti_bot_kw(reason):
+            return True
     blob = " ".join(
         str(obj.get(k) or "")
         for k in ("reason", "note", "text", "summary", "title", "category")
-    ).lower()
-    return any(kw in blob for kw in _ANTI_BOT_KEYWORDS)
+    )
+    return _has_unnegated_anti_bot_kw(blob)
 
 
 class AISupervisor:
@@ -701,6 +731,7 @@ class AISupervisor:
             "- 'death': personaje muerto / aviso azul-cian para revivir (\"Click OK or use the Interact/Harvest key to revive\"). Devuelve dismiss_point [x,y] del botón verde/amarillo OK.\n"
             "- 'go_now': panel flotante de ruta/navegación con botón verde [Go Now] / [Stop Route]. Devuelve dismiss_point [x,y] del botón [Go Now].\n"
             "- 'harmless_notice': aviso informativo inofensivo (evento, noticia, chat, parche, logro, tienda cerrada).\n"
+            "- 'none': juego normal sin ningún popup ni modal bloqueante (usa action 'none').\n"
             "- 'unknown': no estás completamente seguro.\n"
             "Si es 'harmless_notice', puedes proponer action 'dismiss_esc' o 'click_button' con dismiss_point [x,y] en [0..1000].\n"
             "Para anti_bot, disconnect o unknown usa action 'pause_and_alert_human'.\n"
@@ -784,6 +815,15 @@ class AISupervisor:
                 "dismiss_point": pt,
                 "confidence": conf,
                 "reason": reason or "harmless_notice",
+            }
+        if cat in ("none", "gameplay", "normal"):
+            return {
+                "anti_bot": False,
+                "category": "none",
+                "action": "none",
+                "dismiss_point": None,
+                "confidence": conf,
+                "reason": reason or "normal_gameplay",
             }
         # Fail-safe para cualquier otra categoría o baja confianza
         return {
