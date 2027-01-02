@@ -1,7 +1,7 @@
 {
-  "version": "1.2.31",
+  "version": "1.2.32",
   "released_at": "2027-01-02",
-  "notes": "Soni3Laws v1.2.31: fix falsos positivos ANTI_BOT en IA Supervisor (ignora negaciones y evita clasificar GAMEPLAY en channel_open); intervalos progresivos de doble clic SEARCH + limpieza Go Now + respaldo OCR ya-en-mapa en teleport_to_map; ancla de ciclo preservada al reanudar ronda interrumpida.",
+  "notes": "Soni3Laws v1.2.32: corrige arranque anticipado prematuro en ciudad (should_start_round_early ahora simula solo el tiempo extra real de mapas/canales nuevos vs vencimiento de cada mapa activo, ignora mapas con error o sin canales y exige >=15s extra antes de adelantar la ronda).",
   "files": [
     "app_live_board.py",
     "support_tools.py",
@@ -28,6 +28,6 @@
     "assets/geardock_icon.png"
   ],
   "exe_file": "Soni3Laws.exe",
-  "exe_url": "https://github.com/Cares310/maplecast-updates/releases/download/v1.2.31/Soni3Laws.exe",
-  "exe_sha256": "25890fb21d8f523d21370cf8c479a1116ee9a357f125f8c522f8fb398a370333"
+  "exe_url": "https://github.com/Cares310/maplecast-updates/releases/download/v1.2.32/Soni3Laws.exe",
+  "exe_sha256": "850c8001ac6220c4afaf6cb6adc0906154e119e3453340f513d7f3fab1a01c5c"
 }

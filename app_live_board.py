@@ -205,7 +205,7 @@ LIVE_REFRESH_INTERVAL_SEC = 15.0
 BRIDGE_STALE_SEC = 120.0
 BRIDGE_CMD_TTL_SEC = 180.0
 APP_NAME = "Soni3Laws"
-APP_VERSION = "1.2.31"
+APP_VERSION = "1.2.32"
 ONNX_DATASET_MAX_IMAGES = 250
 ONNX_MINIMAP_MAX_PER_MAP = 12
 REQUIRED_USERSCRIPT_MIN_VER = (5, 6)
@@ -1184,54 +1184,64 @@ def should_start_round_early(
     rem_sec,
     avg_tp_sec=6.0,
     avg_ch_sec=5.6,
-    safety_margin_sec=35.0,
+    safety_margin_sec=30.0,
+    min_extra_new_sec=15.0,
     now_ts=None,
 ):
     """Decide en ciudad si hay mapas o canales nuevos suficientes para poner en riesgo
-    los mapas activos antes de su vencimiento. Devuelve (bool, motivo)."""
-    if not entries or float(rem_sec) <= 5.0:
+    los mapas activos antes de su vencimiento. Simula el tiempo real acumulado hasta
+    cada mapa activo más el tiempo EXTRA de mapas/canales nuevos. Devuelve (bool, motivo)."""
+    rem_s = float(rem_sec)
+    if not entries or rem_s <= 10.0:
         return (False, "")
     now = float(now_ts if now_ts is not None else time.time())
+    tp_s = max(2.0, float(avg_tp_sec or 6.0))
+    ch_s = max(2.0, float(avg_ch_sec or 5.6))
+    margin_s = max(0.0, float(safety_margin_sec))
+
     new_maps = 0
     new_chs = 0
-    earliest_rem = None
-    total_maps = len(entries)
-    total_chs = 0
+    active_items = []
     for ent in entries:
         chs = list(getattr(ent, "channels", None) or ())
+        if not chs:
+            continue
         cast_chs = set(getattr(ent, "cast_channels", None) or ())
-        total_chs += len(chs)
+        status = str(getattr(ent, "status", "") or "")
         te = float(getattr(ent, "timer_end", 0.0) or 0.0)
+        label = str(getattr(ent, "label", "") or getattr(ent, "key", "") or "")
         if te > 0 and cast_chs:
-            r_s = te - now
-            if earliest_rem is None or r_s < earliest_rem:
-                earliest_rem = r_s
-            missing = sum(1 for c in chs if c not in cast_chs)
-            if missing > 0:
-                new_chs += missing
+            existing_n = sum(1 for c in chs if c in cast_chs)
+            missing_n = len(chs) - existing_n
+            active_items.append((te - now, max(1, existing_n), label))
+            if missing_n > 0:
+                new_chs += missing_n
         else:
+            if "error" in status.lower():
+                continue
             new_maps += 1
             new_chs += len(chs)
-    if new_maps == 0 and new_chs == 0:
+
+    extra_new_sec = new_maps * tp_s + new_chs * ch_s
+    if extra_new_sec < float(min_extra_new_sec) or not active_items:
         return (False, "")
-    if earliest_rem is None:
-        return (False, "")
-    est_round = (
-        total_maps * max(2.0, float(avg_tp_sec or 6.0))
-        + total_chs * max(2.0, float(avg_ch_sec or 5.6))
-        + max(0.0, float(safety_margin_sec))
-    )
-    if (float(rem_sec) + est_round) >= earliest_rem:
-        parts = []
-        if new_maps:
-            parts.append(f"+{new_maps} mapa(s)")
-        if new_chs:
-            parts.append(f"+{new_chs} CH")
-        reason = (
-            f"{', '.join(parts)} · est. ronda {int(round(est_round))}s + espera {int(round(rem_sec))}s "
-            f">= vencimiento {int(round(earliest_rem))}s"
-        )
-        return (True, reason)
+
+    active_items.sort(key=lambda x: x[0])
+    cum_active = 0.0
+    for r_s, ex_chs, label in active_items:
+        cum_active += tp_s + ex_chs * ch_s
+        if (rem_s + extra_new_sec + cum_active + margin_s) >= r_s:
+            parts = []
+            if new_maps:
+                parts.append(f"+{new_maps} mapa(s)")
+            if new_chs:
+                parts.append(f"+{new_chs} CH")
+            reason = (
+                f"{', '.join(parts)} (+{int(round(extra_new_sec))}s extra) · "
+                f"riesgo en '{label}' (espera {int(round(rem_s))}s + extra {int(round(extra_new_sec))}s "
+                f"+ acum. {int(round(cum_active))}s >= {int(round(r_s))}s)"
+            )
+            return (True, reason)
     return (False, "")
 
 
