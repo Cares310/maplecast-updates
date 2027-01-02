@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         InariBot to Soni3Laws Live Bridge
 // @namespace    http://tampermonkey.net/
-// @version      5.14
+// @version      5.15
 // @description  Extrae en tiempo real regiones, mapas (incl. Burning y etiquetas <Main Process 1> sin escapar), canales (CH.1-31), solicitudes FSR (priorizando ChXX explícito), alertas rojas/quejas, SOS y separación estricta por cuenta/worker (incl. workers vacíos/PAUSED como SALUS 0 maps · 0 ch) desde inaribot.io/worker y pulsa automáticamente ✓ +FSR (.fsr-row .fa) de forma instantánea (long-poll) SOLO dentro de la sección del worker correspondiente.
 // @author       MaxiV Studio
 // @updateURL    https://raw.githubusercontent.com/Cares310/maplecast-updates/main/inaribot_sync.user.js
@@ -627,7 +627,7 @@
         const primary = workers.find(w => w.maps.length > 0) || workers[0];
 
         return {
-            source: "inaribot_dom_v5.14",
+            source: "inaribot_dom_v5.15",
             timestamp: Date.now(),
             worker: primary.name,
             maps: primary.maps,
@@ -1379,7 +1379,7 @@
             });
         }
 
-        function checkRetapsTodayDelta(afk_cards, worker) {
+        function checkRetapsTodayDelta(afk_cards, worker, unlinkedCount) {
             try {
                 const rawVal = afk_cards && afk_cards["Retaps today"];
                 if (rawVal === undefined || rawVal === null || rawVal === "") return;
@@ -1396,11 +1396,14 @@
                 if (sameDay && count > prev.count && (Date.now() - lastDetailedMistakePushAt) > 45000) {
                     const ts = Date.now() / 1000;
                     const w = String(worker || "").slice(0, 48);
+                    const delta = Math.max(1, count - prev.count);
+                    const unlinked = Boolean(!w && Number(unlinkedCount || 0) > 0);
                     const detail = `Retap detectado en Inari Admin (Retaps today: ${prev.count} → ${count}). Abre Audit/Session Log o pulsa Refresh para mapa y canal.`;
                     const docId = makeId("retap_cnt", `${today}|${w}|${count}`);
                     fsPatch("s3l_inari_mistakes", docId, {
                         ts, worker: w, kind: "retap", shift: classifyShiftLocal(ts),
                         map_key: "", map_label: "", channel: "", customer: "",
+                        delta, prev_count: prev.count, new_count: count, unlinked,
                         detail,
                     });
                 }
@@ -1464,7 +1467,26 @@
                 });
             });
 
-            const sig = JSON.stringify({ page, worker, afk_cards, ss: shift_summary, n: parsedRows.length, h: parsedRows.slice(0, 5).map(r => r.detail) });
+            let unlinked_retaps = 0;
+            try {
+                const bodyTxt = String((document.body && (document.body.innerText || document.body.textContent)) || "");
+                const mUnl = bodyTxt.match(/\+\s*(\d+)\s+retaps?\s+not\s+linked\s+to\s+a\s+worker/i);
+                if (mUnl) {
+                    const uVal = parseInt(mUnl[1], 10);
+                    if (Number.isFinite(uVal) && uVal > 0 && uVal < 10000) unlinked_retaps = uVal;
+                }
+            } catch (_e) {}
+
+            const retap_series = Array.isArray(window.__s3lRetapSeries)
+                ? window.__s3lRetapSeries.slice(0, 200)
+                : [];
+            const seriesSum = retap_series.reduce((acc, p) => acc + (Number(p && p.count) || 0), 0);
+
+            const sig = JSON.stringify({
+                page, worker, afk_cards, ss: shift_summary,
+                n: parsedRows.length, h: parsedRows.slice(0, 5).map(r => r.detail),
+                unl: unlinked_retaps, rsLen: retap_series.length, rsSum: seriesSum,
+            });
             const now = Date.now();
             const minIdleMs = document.hidden ? 300000 : 120000;
             if (!force && sig === lastSig && (now - lastSentAt) < minIdleMs) return;
@@ -1475,10 +1497,12 @@
                 endpoint: String(window.location.pathname || "/admin").slice(0, 120),
             };
             if (shift_summary.length) snapData.shift_summary = shift_summary;
+            if (unlinked_retaps > 0) snapData.unlinked_retaps = unlinked_retaps;
+            if (retap_series.length) snapData.retap_series = retap_series;
             fsPatch("s3l_inari_snapshots", snapId, snapData, () => {
                 showAdminBadge(`🟢 Cloud Hub en vivo (${page})`, "#69F0AE", true);
             });
-            checkRetapsTodayDelta(afk_cards, worker);
+            checkRetapsTodayDelta(afk_cards, worker, unlinked_retaps);
             if (parsedRows.length) pushMistakesFromRecords(parsedRows, worker, page);
         }
 
@@ -1533,7 +1557,7 @@
         showAdminBadge("🟡 Cloud Hub iniciando (clic p/config)", "#FFD54F", true);
         setTimeout(() => scrapeAndPush(true), 2000);
         setInterval(() => scrapeAndPush(false), 30000);
-        console.log("[Soni3Laws Live Bridge v5.14] Modo Admin Firebase activo ->", FB_PROJECT_ID);
+        console.log("[Soni3Laws Live Bridge v5.15] Modo Admin Firebase activo ->", FB_PROJECT_ID);
     }
 
     const INARI_MONTHS = {
@@ -1638,7 +1662,139 @@
     }
 
     function isInterestingAdminUrl(u) {
-        return /(admin|worker|afk|retap|recast|mistake|shift|audit|report|session|log)/i.test(String(u || "")) && !/googleapis\.com|127\.0\.0\.1|localhost/i.test(String(u || ""));
+        return /(admin|worker|afk|retap|recast|mistake|shift|audit|report|session|log|timeline|stats|analytics|dashboard|volume|history|series)/i.test(String(u || "")) && !/googleapis\.com|127\.0\.0\.1|localhost/i.test(String(u || ""));
+    }
+    function parseAnyAdminTs(tsRaw) {
+        if (typeof tsRaw === "number" && isFinite(tsRaw) && tsRaw > 1e9) {
+            return tsRaw > 1e12 ? tsRaw / 1000 : tsRaw;
+        }
+        if (typeof tsRaw === "string" && tsRaw.trim()) {
+            const sTs = tsRaw.trim();
+            if (/^\d{10}(\.\d+)?$/.test(sTs) || /^\d{13}$/.test(sTs)) {
+                const n = Number(sTs);
+                return isFinite(n) && n > 1e9 ? (n > 1e12 ? n / 1000 : n) : null;
+            }
+            const p = parseInariDateTs(sTs) || (isNaN(Date.parse(sTs)) ? null : Date.parse(sTs) / 1000);
+            if (p !== null && isFinite(p) && p > 1e9) return p;
+        }
+        return null;
+    }
+    function _addSeriesBucket(outMap, tsSec, countVal, workerName) {
+        if (!isFinite(tsSec) || tsSec <= 1e9) return;
+        const c = Math.round(Number(countVal));
+        if (!Number.isFinite(c) || c <= 0 || c >= 10000) return;
+        const bucketTs = Math.floor(tsSec / 3600) * 3600;
+        const w = String(workerName || "").trim().slice(0, 48);
+        const key = `${bucketTs}|${w.toLowerCase()}`;
+        const prev = outMap.get(key);
+        if (!prev) outMap.set(key, { ts: bucketTs, count: c, worker: w });
+        else prev.count = Math.max(prev.count, c);
+    }
+    function extractRetapSeriesAdmin(data, workerFb, outMap, depth, parentKey, rawTsMap) {
+        if (data === null || data === undefined || depth > 7) return;
+        if (!rawTsMap) rawTsMap = new Map();
+        const pKey = String(parentKey || "").toLowerCase();
+        const badKeyRx = /(deposit|cashier|revenue|income|payout|customer|session_check|shift_summary|afk_window|afkwindow|downtime)/i;
+        const retapKeyRx = /(retap|recast)/i;
+        const seriesKeyRx = /(series|timeline|volume|bucket|hourly|history|points|chart)/i;
+        if (badKeyRx.test(pKey) && !retapKeyRx.test(pKey)) return;
+
+        if (Array.isArray(data)) {
+            const isRetapArr = retapKeyRx.test(pKey);
+            data.forEach(x => {
+                if (isRetapArr && (typeof x === "number" || typeof x === "string")) {
+                    const t = parseAnyAdminTs(x);
+                    if (t !== null) {
+                        const bTs = Math.floor(t / 3600) * 3600;
+                        const w = String(workerFb || "").trim().slice(0, 48);
+                        const k = `${bTs}|${w.toLowerCase()}`;
+                        const cur = rawTsMap.get(k);
+                        if (!cur) rawTsMap.set(k, { ts: bTs, count: 1, worker: w });
+                        else cur.count += 1;
+                    }
+                    return;
+                }
+                extractRetapSeriesAdmin(x, workerFb, outMap, depth + 1, parentKey, rawTsMap);
+            });
+            if (depth === 0) {
+                rawTsMap.forEach((val, key) => {
+                    const prev = outMap.get(key);
+                    if (!prev || val.count > prev.count) outMap.set(key, val);
+                });
+            }
+            return;
+        }
+        if (typeof data !== "object") return;
+
+        const ownWorker = (typeof data.worker === "string" && data.worker.trim() && data.worker.trim().length <= 32)
+            ? data.worker.trim()
+            : ((typeof data.worker_name === "string" && data.worker_name.trim() && data.worker_name.trim().length <= 32)
+                ? data.worker_name.trim()
+                : ((typeof data.workerName === "string" && data.workerName.trim() && data.workerName.trim().length <= 32)
+                    ? data.workerName.trim()
+                    : ((typeof data.name === "string" && data.name.trim() && data.name.trim().length <= 32 && (seriesKeyRx.test(pKey) || retapKeyRx.test(pKey) || pKey === "workers"))
+                        ? data.name.trim()
+                        : workerFb)));
+
+        const keysLower = Object.keys(data).map(k => k.toLowerCase());
+        const tsCand = data.ts ?? data.at ?? data.time ?? data.hour ?? data.bucket ?? data.start ?? data.window_start ?? data.date ?? data.created_at ?? data.createdAt;
+        const cntCand = data.count ?? data.retaps ?? data.retap_count ?? data.retapCount ?? data.value ?? data.total;
+        const hasRetapHint = retapKeyRx.test(pKey) || keysLower.some(k => retapKeyRx.test(k));
+        const hasSeriesHint = seriesKeyRx.test(pKey) || keysLower.some(k => ["bucket", "hour", "window_start"].includes(k));
+
+        if (tsCand !== undefined && tsCand !== null && !Array.isArray(tsCand) && typeof tsCand !== "object") {
+            const tsVal = parseAnyAdminTs(tsCand);
+            if (tsVal !== null) {
+                if (typeof cntCand === "number" || (typeof cntCand === "string" && /^\d+$/.test(cntCand.trim()))) {
+                    const numCnt = Number(cntCand);
+                    if (isFinite(numCnt) && numCnt > 0 && numCnt < 10000 && (hasRetapHint || (hasSeriesHint && !badKeyRx.test(pKey)))) {
+                        _addSeriesBucket(outMap, tsVal, numCnt, ownWorker);
+                        return;
+                    }
+                } else if (retapKeyRx.test(pKey) && !data.map && !data.map_name && !data.mapName && !data.channel && !data.ch && !data.detail && !data.id) {
+                    const bTs = Math.floor(tsVal / 3600) * 3600;
+                    const w = String(ownWorker || "").trim().slice(0, 48);
+                    const k = `${bTs}|${w.toLowerCase()}`;
+                    const cur = rawTsMap.get(k);
+                    if (!cur) rawTsMap.set(k, { ts: bTs, count: 1, worker: w });
+                    else cur.count += 1;
+                    return;
+                }
+            }
+        }
+
+        Object.keys(data).forEach(k => {
+            const v = data[k];
+            if (v && typeof v === "object") {
+                extractRetapSeriesAdmin(v, ownWorker, outMap, depth + 1, k, rawTsMap);
+            }
+        });
+        if (depth === 0) {
+            rawTsMap.forEach((val, key) => {
+                const prev = outMap.get(key);
+                if (!prev || val.count > prev.count) outMap.set(key, val);
+            });
+        }
+    }
+    function mergeRetapSeriesIntoWindow(newBuckets) {
+        if (!newBuckets || !newBuckets.size) return;
+        const cutoff = (Date.now() / 1000) - (48 * 3600);
+        const merged = new Map();
+        const existing = Array.isArray(window.__s3lRetapSeries) ? window.__s3lRetapSeries : [];
+        existing.forEach(p => {
+            if (!p || !(Number(p.ts) >= cutoff) || !(Number(p.count) > 0)) return;
+            const w = String(p.worker || "").trim().slice(0, 48);
+            const k = `${Math.floor(Number(p.ts) / 3600) * 3600}|${w.toLowerCase()}`;
+            merged.set(k, { ts: Math.floor(Number(p.ts) / 3600) * 3600, count: Math.round(Number(p.count)), worker: w });
+        });
+        newBuckets.forEach((val, key) => {
+            if (!(val.ts >= cutoff) || !(val.count > 0)) return;
+            const prev = merged.get(key);
+            if (!prev || val.count >= prev.count) merged.set(key, val);
+        });
+        window.__s3lRetapSeries = Array.from(merged.values())
+            .sort((a, b) => a.ts - b.ts)
+            .slice(-200);
     }
     function isAggregateSummaryObjEarly(data) {
         const keys = Object.keys(data || {}).map(k => k.toLowerCase());
@@ -1655,6 +1811,15 @@
         const pKey = String(parentKey || "").toLowerCase();
         const kwRx = /(retap|recast|mistake|cashier|missed|complain|report|audit)/;
         const blob = (Object.keys(data).join(" ") + " " + Object.values(data).filter(v => typeof v === "string").join(" ")).toLowerCase();
+        const nextWorkerFb = (typeof data.worker === "string" && data.worker.trim() && data.worker.trim().length <= 32)
+            ? data.worker.trim()
+            : ((typeof data.worker_name === "string" && data.worker_name.trim() && data.worker_name.trim().length <= 32)
+                ? data.worker_name.trim()
+                : ((typeof data.workerName === "string" && data.workerName.trim() && data.workerName.trim().length <= 32)
+                    ? data.workerName.trim()
+                    : ((typeof data.name === "string" && data.name.trim() && data.name.trim().length <= 32 && pKey === "workers")
+                        ? data.name.trim()
+                        : workerFb)));
         if (kwRx.test(blob) || kwRx.test(pKey)) {
             const ml = String(data.map_name || data.mapName || data.map || data.area || data.location || "").trim();
             const chRaw = String(data.channel || data.ch || data.channel_num || data.channelNumber || "");
@@ -1663,16 +1828,8 @@
             const tsRaw = data.at || data.ts || data.timestamp || data.created_at || data.createdAt || data.time || data.date;
             let ts = 0;
             let hasRealTs = false;
-            if (typeof tsRaw === "number" && isFinite(tsRaw) && tsRaw > 1e9) { ts = tsRaw > 1e12 ? tsRaw / 1000 : tsRaw; hasRealTs = true; }
-            else if (typeof tsRaw === "string" && tsRaw.trim()) {
-                const sTs = tsRaw.trim();
-                if (/^\d{10}(\.\d+)?$/.test(sTs) || /^\d{13}$/.test(sTs)) {
-                    const n = Number(sTs); ts = n > 1e12 ? n / 1000 : n; hasRealTs = true;
-                } else {
-                    const p = parseInariDateTs(sTs) || (isNaN(Date.parse(sTs)) ? null : Date.parse(sTs) / 1000);
-                    if (p !== null && isFinite(p)) { ts = p; hasRealTs = true; }
-                }
-            }
+            const parsedTs = parseAnyAdminTs(tsRaw);
+            if (parsedTs !== null) { ts = parsedTs; hasRealTs = true; }
             const detail = String(data.detail || data.reason || data.message || data.note || data.action || "").trim();
             const kind = classifyApiRetapKind(data, detail, pKey);
             const isAgg = typeof window.__s3lAdminIsAggregateShiftSummaryRow === "function"
@@ -1684,7 +1841,7 @@
             if (!isAgg && !isRoster && hasRealTs && kind === "retap" && (ml || chVal || detail || data.id)) {
                 out.push({
                     id: data.id, ts, hasRealTs,
-                    worker: data.worker || data.worker_name || data.workerName || data.caster || workerFb,
+                    worker: data.worker || data.worker_name || data.workerName || data.caster || nextWorkerFb,
                     map_label: ml, channel: chVal,
                     customer: data.customer || data.client || data.user || data.username || data.ign || "",
                     kind: "retap",
@@ -1695,7 +1852,7 @@
         }
         Object.keys(data).forEach(k => {
             const v = data[k];
-            if (v && typeof v === "object") walkJsonAdmin(v, workerFb, out, depth + 1, k);
+            if (v && typeof v === "object") walkJsonAdmin(v, nextWorkerFb, out, depth + 1, k);
         });
     }
 
@@ -1708,6 +1865,9 @@
         const handleJson = (data) => {
             try {
                 const workerFb = typeof window.__s3lAdminDetectWorker === "function" ? window.__s3lAdminDetectWorker() : "";
+                const seriesMap = new Map();
+                extractRetapSeriesAdmin(data, workerFb, seriesMap, 0, "");
+                if (seriesMap.size) mergeRetapSeriesIntoWindow(seriesMap);
                 const out = [];
                 walkJsonAdmin(data, workerFb, out, 0, "");
                 if (!out.length) return;
@@ -1798,7 +1958,7 @@
             setInterval(pollBridgeCommands, 1500);
             startCommandLongPoll();
             setTimeout(() => sendSync(true), 800);
-            console.log("[Soni3Laws Live Bridge v5.14] Listo en inaribot.io/worker -> 127.0.0.1:8766 (long-poll instantáneo + FSR .fsr-row .fa)");
+            console.log("[Soni3Laws Live Bridge v5.15] Listo en inaribot.io/worker -> 127.0.0.1:8766 (long-poll instantáneo + FSR .fsr-row .fa)");
         });
     }
 })();
